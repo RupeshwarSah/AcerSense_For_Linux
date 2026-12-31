@@ -363,6 +363,13 @@ class Window(Gtk.ApplicationWindow):
             state = hardware.inspect_system()
             snap = self.monitor.sample(state)
             keys = kb or keyboard.read_keyboard()
+            if state.report:
+                from dataclasses import replace
+                allow = state.report.permits
+                keys = replace(keys, verified=keys.verified and (allow("zones") or allow("effect")),
+                               zones_available=keys.zones_available and allow("zones"),
+                               effects_available=keys.effects_available and allow("effect"),
+                               timeout=keys.timeout if allow("timeout") else None)
         except Exception as exc:
             GLib.idle_add(self.receive, None, str(exc))
         else:
@@ -386,6 +393,10 @@ class Window(Gtk.ApplicationWindow):
         toggle(self.live, "live", True)
         self.model.set_text(state.model)
         self.model.set_tooltip_text(state.model)
+        previous = self.state
+        if previous and not self.reset_targets and (state.current != previous.current or
+                                                   state.applied != previous.applied):
+            self.show_error("Profile or cooling changed outside Vane. Review the current settings.")
         self.state = state
         if self.session.generation == "legacy" and self.session.child and not session.installed():
             self.session.close("Hardware configuration changed. Controls locked.")

@@ -3,7 +3,10 @@ from dataclasses import dataclass
 from gi.repository import Gio, GLib
 
 PPD = ("org.freedesktop.UPower.PowerProfiles", "net.hadess.PowerProfiles")
-UNITS = ("tlp.service", "auto-cpufreq.service", "asusd.service", "legiond.service",
+FAN_UNITS = ("fancontrol.service", "nbfc_service.service", "coolercontrold.service",
+             "thinkfan.service", "legiond.service", "asusd.service")
+LIGHT_UNITS = ("openrgb.service", "openrgb-server.service", "asusd.service", "legiond.service")
+UNITS = FAN_UNITS + LIGHT_UNITS + ("tlp.service", "auto-cpufreq.service", "asusd.service", "legiond.service",
          "tuned.service", "tuned-ppd.service", "power-profiles-daemon.service")
 LABELS = {"power-saver": "Quiet", "balanced": "Balanced", "performance": "Performance"}
 
@@ -37,6 +40,8 @@ def discover(bus=None):
                         GLib.Variant("(asas)", (["active", "activating"], UNITS)))
             units = {row[0] for row in rows}
         providers = tuple(services) + tuple(sorted(units))
+        external = units.intersection(FAN_UNITS + LIGHT_UNITS)
+        units -= external.difference({"asusd.service", "legiond.service"})
         blocked = units.difference({"power-profiles-daemon.service", "tuned-ppd.service"})
         if services and "tuned-ppd.service" in units:
             blocked.discard("tuned.service")
@@ -44,7 +49,7 @@ def discover(bus=None):
                 {"tuned-ppd.service", "power-profiles-daemon.service"} <= units):
             return Managers(providers, "Conflicting power manager. Profile changes disabled.")
         if not services:
-            return Managers()
+            return Managers(providers)
         owners = {dbus("GetNameOwner", name) for name in services}
         if len(owners) != 1 or dbus("GetConnectionUnixUser", next(iter(owners))) != 0:
             return Managers(providers, "Unverified power service owner")

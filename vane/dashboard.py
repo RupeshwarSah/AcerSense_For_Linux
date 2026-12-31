@@ -352,7 +352,10 @@ class SettingsPage(Gtk.Box):
         self.driver_details = label(style="muted", wrap=True, selectable=True)
         self.docs = Gtk.LinkButton.new_with_label(
             "https://github.com/0x7375646F/Linuwu-Sense", "Linuwu-Sense documentation ↗")
-        self.append(box(label("Hardware & Drivers", "fan-name"), self.driver_details, self.docs,
+        self.advice = label(style="muted", wrap=True, selectable=True)
+        self.append(box(label("Hardware & Drivers", "fan-name"), self.driver_details,
+                        label("Optional drivers & utilities", "fan-name"), self.advice, self.docs,
+                        label("Links open external documentation. Vane never installs vendor software.", "muted", wrap=True),
                         vertical=True, gap=8, style="card"))
         self.advanced = Gtk.Expander(label="Advanced settings   ·   Fan command & diagnostics")
         self.advanced.set_child(window.build_console())
@@ -372,7 +375,12 @@ class SettingsPage(Gtk.Box):
         if state.report:
             access = "Unlocked" if self.window.session.unlocked else "Locked"
             self.driver_details.set_text(f"{state.report.summary()}\nHardware access  ·  {access}")
-            self.docs.set_visible(state.acer)
+            details = state.report.extras
+            url, title = details["guide"]
+            self.advice.set_text(details["family"] + "  ·  " + details["advice"])
+            if self.docs.get_uri() != url:
+                self.docs.set_uri(url)
+                self.docs.set_label(title + " ↗")
         driver = state.report.driver if state.report else "Linux"
         keys = "Four-zone RGB" if kb and kb.supported else "RGB unavailable"
         profiles = ", ".join(state.modes) or "No system profiles"

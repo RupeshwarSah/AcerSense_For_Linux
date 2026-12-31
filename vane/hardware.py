@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from .backends import limits, power, registry, acer as acer_backend
+from .backends import vendor as manufacturers, limits, power, registry, acer as acer_backend
 import re
 import shutil
 import subprocess
@@ -148,6 +148,26 @@ def daemon_profiles():
             next((key for star, key in options if star), ""))
 
 
+def legion(root):
+    return any((root / p).exists() for p in ("module/legion_laptop", "bus/platform/drivers/legion"))
+
+
+def restricted_profiles(root, read):
+    brand = " ".join(read(root / "class/dmi/id" / key).lower()
+                     for key in ("sys_vendor", "product_name", "product_family"))
+    if any((root / "bus" / b / "drivers" / d).exists() for b in ("platform", "wmi")
+           for d in ("hp-wmi", "alienware-wmi-wmax")):
+        return True
+    if legion(root) or not brand.strip() or "alienware" in brand or "omen" in brand:
+        return True
+    if any((root / "module" / driver).exists() for driver in ("hp_wmi", "alienware_wmi_wmax")):
+        return True
+    if any((root / "bus/platform/drivers" / d).exists() for d in ("hp-wmi", "alienware-wmi")):
+        return True
+    return any(read(p).lower().startswith(("hp-wmi", "alienware"))
+               for p in (root / "class/platform-profile").glob("*/name"))
+
+
 def inspect_system(root=SYS, managers=None):
     dmi = root / "class/dmi/id"
     product = read(dmi / "product_name")
@@ -172,8 +192,23 @@ def inspect_system(root=SYS, managers=None):
     modes = platform_modes(choices, acer)
     if managers is None:
         managers = power.discover() if root == SYS else power.Managers()
+    blocked = set(manufacturers.annotate(report, root, read))
+    if restricted_profiles(root, read):
+        blocked.add("profile")
+        report.issues.append("Unverified firmware profile mapping. Profile changes disabled.")
+    if legion(root):
+        blocked.add("brightness")
     report.services = managers.names
+    if set(managers.names).intersection(power.FAN_UNITS):
+        blocked.add("fan")
+        report.issues.append("Another service manages cooling. Vane will only monitor fans.")
+    if set(managers.names).intersection(power.LIGHT_UNITS):
+        blocked.update(("timeout", "zones", "effect", "brightness"))
+        report.issues.append("Another service manages lighting. Changes are disabled.")
+    if managers.problem and not managers.names:
+        blocked.update(("fan", "timeout", "zones", "effect", "brightness"))
     if managers.problem:
+        blocked.add("battery")
         report.issues.append(managers.problem)
     if not acer and len(list((root / "class/platform-profile").glob("platform-profile*"))) > 1:
         modes = {}
@@ -182,6 +217,13 @@ def inspect_system(root=SYS, managers=None):
     controls = limits.discover(root, read)
     if managers.problem:
         controls = ()
+    for key in blocked:
+        report.capabilities.pop(key, None)
+    if "profile" in blocked:
+        modes = {}
+    if "fan" in blocked:
+        controller = applied = None
+    controls = tuple(c for c in controls if c.op not in blocked)
     report.extras["controls"] = controls
     for op in {c.op for c in controls}:
         report.add(op, "Linux class device", "control")

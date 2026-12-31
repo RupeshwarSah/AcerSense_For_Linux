@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "statuses": [
     "Hardware verified",
     "Upstream documented",
@@ -184,6 +184,137 @@
       ],
       "restrictions": "Per-device binding and readback required for control. No generic PWM.",
       "evidence": "docs/Limits.md",
+      "status": "Fixture tested"
+    },
+    {
+      "manufacturer": "ASUS",
+      "models": [
+        "ROG",
+        "TUF",
+        "Zenbook",
+        "Vivobook"
+      ],
+      "backend": "asus-nb-wmi",
+      "revision": "Mainline Linux class ABI",
+      "interfaces": [
+        "binding",
+        "class devices where present"
+      ],
+      "capabilities": [
+        "diagnostics",
+        "monitoring",
+        "eligible generic controls only"
+      ],
+      "restrictions": "No cached threshold writes or custom curves. Family examples only. No claim for every model.",
+      "evidence": "docs/ASUS.md",
+      "status": "Fixture tested"
+    },
+    {
+      "manufacturer": "Lenovo",
+      "models": [
+        "ThinkPad",
+        "IdeaPad",
+        "Legion",
+        "Yoga"
+      ],
+      "backend": "thinkpad_acpi ideapad_laptop",
+      "revision": "Mainline Linux class ABI",
+      "interfaces": [
+        "binding",
+        "class devices where present"
+      ],
+      "capabilities": [
+        "diagnostics",
+        "monitoring",
+        "eligible generic controls only"
+      ],
+      "restrictions": "No experimental fan support. Legion conflicts veto lighting and profiles. Family examples only. No claim for every model.",
+      "evidence": "docs/Lenovo.md",
+      "status": "Fixture tested"
+    },
+    {
+      "manufacturer": "Dell",
+      "models": [
+        "XPS",
+        "Latitude",
+        "Precision",
+        "Inspiron",
+        "Alienware"
+      ],
+      "backend": "dell-laptop dell_smm_hwmon",
+      "revision": "Mainline Linux class ABI",
+      "interfaces": [
+        "binding",
+        "class devices where present"
+      ],
+      "capabilities": [
+        "diagnostics",
+        "monitoring",
+        "eligible generic controls only"
+      ],
+      "restrictions": "No SMM or Alienware profile changes. Family examples only. No claim for every model.",
+      "evidence": "docs/Brands.md",
+      "status": "Fixture tested"
+    },
+    {
+      "manufacturer": "HP",
+      "models": [
+        "Omen",
+        "Victus"
+      ],
+      "backend": "hp-wmi",
+      "revision": "Mainline Linux class ABI",
+      "interfaces": [
+        "binding",
+        "class devices where present"
+      ],
+      "capabilities": [
+        "diagnostics",
+        "monitoring",
+        "eligible generic controls only"
+      ],
+      "restrictions": "No HP WMI profile writes. Family examples only. No claim for every model.",
+      "evidence": "docs/Brands.md",
+      "status": "Fixture tested"
+    },
+    {
+      "manufacturer": "MSI",
+      "models": [
+        "MSI"
+      ],
+      "backend": "msi-wmi-platform",
+      "revision": "Mainline Linux class ABI",
+      "interfaces": [
+        "binding",
+        "class devices where present"
+      ],
+      "capabilities": [
+        "diagnostics",
+        "monitoring",
+        "eligible generic controls only"
+      ],
+      "restrictions": "No EC or RGB commands. Family examples only. No claim for every model.",
+      "evidence": "docs/Brands.md",
+      "status": "Fixture tested"
+    },
+    {
+      "manufacturer": "Framework",
+      "models": [
+        "Laptop"
+      ],
+      "backend": "cros_ec_hwmon",
+      "revision": "Mainline Linux class ABI",
+      "interfaces": [
+        "binding",
+        "class devices where present"
+      ],
+      "capabilities": [
+        "diagnostics",
+        "monitoring",
+        "eligible generic controls only"
+      ],
+      "restrictions": "Firmware cooling only. Family examples only. No claim for every model.",
+      "evidence": "docs/Providers.md",
       "status": "Fixture tested"
     }
   ]

@@ -13,7 +13,7 @@ FILES = (
     ("dev.vane.Vane.policy", Path("/usr/share/polkit-1/actions/dev.vane.Vane.policy"), 0o644),
     ("control.py", Path("/usr/libexec/vane-helper"), 0o755),
 )
-DIGESTS = {"control.py": "637d67d79884ba7f0f3566eea17b0ea2a5500e46d444a282cb82d20b7cf96d49", "dev.vane.Vane.policy": "35cb822948897374175421634e5e867e0e52f771570352cfbdd43e6fa918fe34"}
+DIGESTS = {"control.py": "69daec7fdce20a4d09ee3053abc5b9bc5c537ec0e968718309c857b3d1d4097f", "dev.vane.Vane.policy": "35cb822948897374175421634e5e867e0e52f771570352cfbdd43e6fa918fe34"}
 
 
 def trusted(path, mode):

@@ -14,7 +14,10 @@ SYS = Path("/sys")
 DEVICE = Path("devices/platform/acer-wmi")
 MAX_FRAME = 512
 PPD = ("org.freedesktop.UPower.PowerProfiles", "net.hadess.PowerProfiles")
-UNITS = ("tlp.service", "auto-cpufreq.service", "asusd.service", "legiond.service",
+FAN_UNITS = ("fancontrol.service", "nbfc_service.service", "coolercontrold.service",
+             "thinkfan.service", "legiond.service", "asusd.service")
+LIGHT_UNITS = ("openrgb.service", "openrgb-server.service", "asusd.service", "legiond.service")
+UNITS = FAN_UNITS + LIGHT_UNITS + ("tlp.service", "auto-cpufreq.service", "asusd.service", "legiond.service",
          "tuned.service", "tuned-ppd.service", "power-profiles-daemon.service")
 
 
@@ -278,11 +281,32 @@ def _controls(root, read):
     return result
 
 
+def legion(root):
+    return any((root / p).exists() for p in ("module/legion_laptop", "bus/platform/drivers/legion"))
+
+
+def restricted_profiles(root, read):
+    brand = " ".join(read(root / "class/dmi/id" / key).lower()
+                     for key in ("sys_vendor", "product_name", "product_family"))
+    if any((root / "bus" / b / "drivers" / d).exists() for b in ("platform", "wmi")
+           for d in ("hp-wmi", "alienware-wmi-wmax")):
+        return True
+    if legion(root) or not brand.strip() or "alienware" in brand or "omen" in brand:
+        return True
+    if any((root / "module" / driver).exists() for driver in ("hp_wmi", "alienware_wmi_wmax")):
+        return True
+    if any((root / "bus/platform/drivers" / d).exists() for d in ("hp-wmi", "alienware-wmi")):
+        return True
+    return any(read(p).lower().startswith(("hp-wmi", "alienware"))
+               for p in (root / "class/platform-profile").glob("*/name"))
+
+
 def destination(root, op, value):
     device = root / DEVICE
     model = read(root / "class/dmi/id/product_name")
     vendor = read(root / "class/dmi/id/sys_vendor")
     if op == "profile":
+        require(not restricted_profiles(root, read), "Unverified platform mode mapping.")
         profile = root / "firmware/acpi/platform_profile"
         options = read(profile.with_name("platform_profile_choices")).split()
         acer = os.path.lexists(device) or re.search(r"acer|predator|\bnitro\b", vendor + " " + model, re.I)
@@ -336,6 +360,7 @@ def apply(req, root=SYS, writer=safe_write, daemon=None):
     op = req["op"]
     require(op != "service_profile", "Power service required.")
     if op in LIMIT_OPS:
+        require(op != "brightness" or not legion(root), "Legion lighting manager detected.")
         entry = _controls(root, read).get(op)
         require(entry, "Hardware control unavailable.")
         path, current, choices = entry
@@ -407,6 +432,14 @@ class Desktop:
                         "org.freedesktop.systemd1.Manager", "ListUnitsByPatterns",
                         GLib.Variant("(asas)", (["active", "activating"], UNITS)))
             units = {row[0] for row in rows}
+        external = units.intersection(FAN_UNITS + LIGHT_UNITS)
+        units -= external.difference({"asusd.service", "legiond.service"})
+        if req["op"] == "fan":
+            require(not external.intersection(FAN_UNITS), "External cooling manager active.")
+            return None
+        if req["op"] in ("timeout", "zones", "effect", "brightness"):
+            require(not external.intersection(LIGHT_UNITS), "External lighting manager active.")
+            return None
         blocked = units.difference({"power-profiles-daemon.service", "tuned-ppd.service"})
         if services and "tuned-ppd.service" in units:
             blocked.discard("tuned.service")
@@ -444,10 +477,11 @@ class Desktop:
     def dispatch(self, req):
         validate(req)
         if req["op"] == "service_profile":
+            require(not restricted_profiles(SYS, read), "Unverified platform mode mapping.")
             brand = " ".join(read(SYS / "class/dmi/id" / f) for f in ("sys_vendor", "product_name"))
             require(brand.strip() and not os.path.lexists(SYS / DEVICE)
                     and not re.search(r"acer|predator|\bnitro\b", brand, re.I))
-        if req["op"] in ("profile", "service_profile", "battery", *LIMIT_OPS):
+        if req["op"] in ("profile", "service_profile", "battery", "fan", "timeout", "zones", "effect", *LIMIT_OPS):
             try:
                 status = self.manager(req)
             except (self.glib.Error, TypeError, KeyError, IndexError, AttributeError):

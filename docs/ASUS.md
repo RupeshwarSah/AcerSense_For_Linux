@@ -1,0 +1,9 @@
+# ASUS notebook compatibility
+
+V4 uses read-only model and driver discovery. ROG, Zephyrus, TUF, VivoBook and Zenbook are display labels. No individual ASUS model has been physically tested. The synthetic tests cover a missing binding, unrelated vendor, unexpected driver target, module revisions, fan and keyboard interfaces and malformed battery data.
+
+[Linux v7.0 asus-nb-wmi](https://github.com/torvalds/linux/blob/v7.0/drivers/platform/x86/asus-nb-wmi.c#L670-L685) registers through [asus-wmi](https://github.com/torvalds/linux/blob/v7.0/drivers/platform/x86/asus-wmi.c#L5064-L5074). Discovery checks the platform binding. Generic hwmon supplies RPM. Linux platform profiles and the keyboard LED are subject to their own capability and ownership checks. The [battery extension](https://github.com/torvalds/linux/blob/v7.0/drivers/platform/x86/asus-wmi.c#L1428-L1485) can report a cached threshold. Vane displays a plausible reported limit but cannot verify a firmware change and leaves it read-only.
+
+[ASUS Linux](https://asus-linux.org/) directs users to the [Open Gaming Collective guide](https://opengamingcollective.github.io/asusctl/introduction.html) and [asusctl releases](https://github.com/OpenGamingCollective/asusctl/releases/tag/6.5.0). The project documents a D-Bus system daemon, asusd, and its CLI client. For supported models use the daemon's own client for Aura, custom curves and battery policies. Vane checks for an active asusd service and defers conflicting controls. No stable version-specific writable D-Bus contract was verified here. Vane neither invokes an ASUS method nor installs a daemon. ASUS Armoury power controls, MUX, VFIO, firmware changes and custom fan commands are outside this integration.
+
+Evidence is from upstream documentation and source inspection. No third-party software was obtained or executed and no vendor code was incorporated.

@@ -1,0 +1,39 @@
+# Local notes and development output
+what_i_did.md
+.local/
+.env
+.env.*
+*.log
+*.tmp
+*.swp
+*.bak
+*~
+.vscode/
+.idea/
+
+# Private keys and saved preferences
+*.key
+*.pem
+*.p12
+*.pfx
+preferences.json
+vane-report*.json
+diagnostics/
+private/
+
+# Build and interpreter caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+dist/
+build/
+*.zip
+*.deb
+*.tar.*
+*.cdx.json
+SHA256SUMS

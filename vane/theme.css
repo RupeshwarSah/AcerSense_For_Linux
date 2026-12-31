@@ -1,0 +1,86 @@
+window.vane {
+  background-color: #10141b;
+  color: #f3f6fc;
+  font-family: "Ubuntu Sans", "Cantarell", sans-serif;
+  font-size: 14px;
+}
+.vane headerbar {
+  background: #151a22;
+  box-shadow: none;
+  border: none;
+  border-bottom: 1px solid #2b333f;
+  padding: 4px 12px 4px 15px;
+  min-height: 46px;
+}
+.vane headerbar separator { margin: 12px 8px; background: #35404e; }
+.vane button {
+  color: #e0e6ef;
+  background: #202732;
+  border: 1px solid #36404e;
+  box-shadow: none;
+  text-shadow: none;
+  border-radius: 10px;
+  font-weight: 600;
+  min-height: 22px;
+  padding: 8px 14px;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.vane button:hover { background: #2b3542; border-color: #516071; }
+.vane button:active { background: #373f4b; }
+.vane button:disabled { opacity: 0.45; }
+.vane button:focus-visible, .vane scale:focus-visible { outline: 2px solid #8dfff9; outline-offset: 2px; }
+.vane headerbar button {
+  border: 0; background: transparent; padding: 4px; min-height: 22px;
+  min-width: 22px; border-radius: 20px;
+}
+.vane headerbar button:hover { background: #2a323e; }
+.vane headerbar button.close:hover { background: #9f3849; }
+.vane headerbar windowcontrols { margin-left: 8px; }
+.brand { font-size: 21px; font-weight: 800; letter-spacing: -0.5px; }
+.model { font-size: 14px; color: #bdc7d7; }
+.heading { font-size: 20px; font-weight: 700; letter-spacing: -0.35px; }
+.muted { color: #9caac0; font-size: 13px; font-weight: 450; }
+.power { color: #b8c5d7; font-size: 13px; font-weight: 550; }
+.live { color: #69e9be; font-weight: 600; font-size: 13px; }
+.vane .mode { padding: 16px 18px; background: #1a202a; border-color: #303a47; border-radius: 14px; }
+.vane .mode:hover { border-color: #63758b; background: #202a36; }
+.vane .mode.chosen { border-color: #43d8cf; background: #153033; color: #6ef4e4; }
+.mode-title { font-size: 16px; font-weight: 700; }
+.mode .muted { font-size: 13px; }
+.mode.chosen .muted { color: #a4cfcc; }
+.radio { min-width: 13px; min-height: 13px; border-radius: 20px; border: 1px solid #546172; }
+.chosen .radio { background-color: #5be8da; border-color: #5be8da; box-shadow: inset 0 0 0 3px #153033; }
+.vane .presets { background: #171d26; border: 1px solid #303a47; border-radius: 11px; padding: 3px; }
+.vane .preset { font-size: 13px; border-radius: 8px; color: #bdc8da; background: transparent; border: none; padding: 4px 15px; }
+.vane .preset:hover { background: #2b3746; }
+.vane .preset.chosen { background: #264044; color: #6df2e5; }
+.card, .console { border-radius: 16px; background: #191f29; border: 1px solid #2d3746; padding: 18px 21px; }
+.card.aux { padding: 14px 18px; }
+.fan-name { font-weight: 650; font-size: 16px; }
+.temp { font-size: 13px; font-weight: 600; color: #b8c5d7; }
+.speed { font-size: 35px; font-weight: 700; font-feature-settings: "tnum"; letter-spacing: -1px; }
+.rpm { font-weight: 600; font-size: 12px; color: #a4b2c6; letter-spacing: 1px; padding-bottom: 7px; }
+.value { font-size: 15px; font-weight: 700; font-feature-settings: "tnum"; }
+.ice .value, .accent { color: #59e6d9; }
+.iris .value { color: #b6abff; }
+.divider { min-height: 1px; background: #2b3441; }
+.vane scale { padding: 5px 7px; min-height: 18px; }
+.vane scale trough { background: #364150; min-height: 6px; border: none; border-radius: 6px; box-shadow: none; }
+.vane scale highlight { margin: 0; min-width: 0; background: #46dcd2; min-height: 6px; border-radius: 6px; border: none; }
+.vane scale slider {
+  background: #6cf6e7; border: 2px solid #191f29; min-height: 16px; min-width: 16px;
+  margin: -7px; border-radius: 24px; box-shadow: 0 1px 4px alpha(black,.36);
+}
+.vane scale slider:hover { border-color: #e0fdf8; }
+.vane .iris scale highlight { background: #a098ff; }
+.vane .iris scale slider { background: #bab0ff; }
+.console { background: #141a23; padding: 16px 20px; }
+.console-title { font-size: 16px; font-weight: 650; }
+.code { background: #0b0f15; border: 1px solid #2a3340; padding: 12px 14px; border-radius: 9px; }
+.command { font-family: "Ubuntu Sans Mono", "DejaVu Sans Mono", monospace; font-size: 14px; color: #d8e2f1; }
+.vane .primary { background: #58e3d4; color: #071d20; border-color: transparent; font-weight: 700; }
+.vane .primary:hover { background: #82f5e9; }
+.vane .primary:active { background: #43c3b7; }
+.warning { color: #f7be7d; font-size: 13px; }
+.notice { background: #29242a; color: #ffc697; padding: 8px 12px; border-radius: 8px; }
+.vane tooltip { background-color: #242c37; color: white; }

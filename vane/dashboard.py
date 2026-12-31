@@ -345,6 +345,11 @@ class SettingsPage(Gtk.Box):
         self.append(box(box(label("Hardware access", "fan-name"), space(), self.action, self.install, gap=8),
                         row("Request authentication on startup", auto), self.helper,
                         box(style="divider"), self.info, vertical=True, gap=10, style="card"))
+        self.driver_details = label(style="muted", wrap=True, selectable=True)
+        self.docs = Gtk.LinkButton.new_with_label(
+            "https://github.com/0x7375646F/Linuwu-Sense", "Linuwu-Sense documentation ↗")
+        self.append(box(label("Hardware & Drivers", "fan-name"), self.driver_details, self.docs,
+                        vertical=True, gap=8, style="card"))
         self.advanced = Gtk.Expander(label="Advanced settings   ·   Fan command & diagnostics")
         self.advanced.set_child(window.build_console())
         self.append(self.advanced)
@@ -360,6 +365,10 @@ class SettingsPage(Gtk.Box):
         self.helper.set_text("Each session needs administrator authentication. Locking the desktop ends access."
                              if self.window.available else
                              "Setup requires two root-owned files. Monitoring works without them.")
+        if state.report:
+            access = "Unlocked" if self.window.session.unlocked else "Locked"
+            self.driver_details.set_text(f"{state.report.summary()}\nHardware access  ·  {access}")
+            self.docs.set_visible(state.acer)
         driver = "Linuwu-Sense active" if state.driver else "Linuwu-Sense unavailable"
         keys = "Four-zone RGB" if kb and kb.supported else "RGB unavailable"
         profiles = ", ".join(state.modes) or "No system profiles"

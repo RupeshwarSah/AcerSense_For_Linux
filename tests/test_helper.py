@@ -12,6 +12,11 @@ import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
+if __package__:
+    from . import acer_fixture as acer
+else:
+    import acer_fixture as acer
+
 from helper import control as ctl
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -105,17 +110,13 @@ class FakeDeviceTest(unittest.TestCase):
         tmp = TemporaryDirectory(dir=local)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.put("class/dmi/id/sys_vendor", "Acer")
-        self.put("class/dmi/id/product_name", "Predator PHN16-71")
+        acer.attach(self.root)
         self.put("class/power_supply/AC/type", "Mains")
         self.ac = self.put("class/power_supply/AC/online", "1")
         self.profile = self.put("firmware/acpi/platform_profile", "balanced")
         self.choices = self.put("firmware/acpi/platform_profile_choices",
                                 "low-power quiet balanced balanced-performance performance")
-        self.module = self.put("module/linuwu_sense/initstate", "live")
-        link = self.root / ctl.DEVICE / "driver/module"
-        link.parent.mkdir(parents=True)
-        link.symlink_to(self.module.parent)
+        self.module = self.root / acer.MODULE / "initstate"
         self.fan = self.put(ctl.DEVICE / "predator_sense/fan_speed", "0,0")
         self.battery = self.put(ctl.DEVICE / "predator_sense/battery_limiter", "0")
         self.timeout = self.put(ctl.DEVICE / "predator_sense/backlight_timeout", "1")
@@ -136,14 +137,27 @@ class FakeDeviceTest(unittest.TestCase):
     def apply(self, req):
         return ctl.apply(req, self.root, self.write)
 
-    def test_canonical_fan_order_and_nitro_fallback(self):
+    def test_canonical_fan_order_on_predator_and_nitro(self):
         for a, b in ((0, 0), (100, 100), (47, 76), (0, 55), (78, 0)):
             self.assertEqual(self.apply(FAN | {"cpu": a, "gpu": b}), "confirmed")
             self.write.assert_called_with(self.fan, f"{a},{b}")
-        self.fan.unlink()
-        nitro = self.put(ctl.DEVICE / "nitro_sense/fan_speed", "0,0")
-        self.apply(FAN)
+        acer.set_family(self.root, nitro=True)
+        nitro = self.root / ctl.DEVICE / "nitro_sense/fan_speed"
+        self.assertEqual(self.apply(FAN), "confirmed")
         self.write.assert_called_with(nitro, "47,76")
+
+    def test_nitro_mapping_and_no_predator_keyboard_access(self):
+        acer.set_family(self.root, nitro=True)
+        nitro = self.root / ctl.DEVICE / "nitro_sense"
+        for req, path, value in ((BATTERY, nitro / "battery_limiter", "1"),
+                                 (TIMEOUT, nitro / "backlight_timeout", "0"),
+                                 (PROFILE, self.profile, "balanced-performance")):
+            self.assertEqual(self.apply(req), "confirmed")
+            self.write.assert_called_with(path, value)
+        self.write.reset_mock()
+        self.assert_rejected((ZONES, EFFECT))
+        self.put("class/dmi/id/product_name", "Nitro AN515-54")
+        self.assert_rejected()
 
     def test_profile_names_ac_and_failed_capabilities(self):
         for mode, expected in (("Quiet", "quiet"), ("Balanced", "balanced"),
@@ -163,7 +177,7 @@ class FakeDeviceTest(unittest.TestCase):
         self.write.assert_not_called()
 
     def test_generic_non_acer_mapping(self):
-        (self.root / ctl.DEVICE).rename(self.root / "unrelated")
+        acer.detach(self.root)
         self.put("class/dmi/id/sys_vendor", "Other")
         self.put("class/dmi/id/product_name", "Test")
         self.choices.write_text("low-power balanced performance")
@@ -201,16 +215,73 @@ class FakeDeviceTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.apply(FAN)
 
+    def assert_rejected(self, requests=VALID):
+        for req in requests:
+            with self.subTest(operation=req["op"]), self.assertRaises(ctl.Denied):
+                self.apply(req)
+        self.write.assert_not_called()
+
+    def test_unverified_dmi_cannot_use_present_controls(self):
+        for model in ("Unknown", "Predator PHN16-710", "Predator PH315-52",
+                      "Predator PH315-53", "Nitro AN16-41"):
+            with self.subTest(model=model):
+                self.put("class/dmi/id/product_name", model)
+                self.assert_rejected()
+        self.put("class/dmi/id/product_name", "Predator PHN16-71")
+        self.put("class/dmi/id/sys_vendor", "Other")
+        self.assert_rejected()
+
+    def test_ambiguous_or_incorrect_group_blocks_all_controls(self):
+        conflict = self.root / ctl.DEVICE / "nitro_sense"
+        conflict.symlink_to(self.root / "absent")
+        self.assert_rejected()
+        conflict.unlink()
+        self.put(ctl.DEVICE / "nitro_sense/fan_speed", "0,0")
+        self.assert_rejected()
+        self.fan.parent.rename(self.root / "hidden")
+        self.assert_rejected()
+
+    def test_wrong_module_or_unknown_revision_blocks_all_controls(self):
+        version = self.module.with_name("srcversion")
+        original = version.read_text()
+        version.write_text("UNKNOWN")
+        self.assert_rejected()
+        version.unlink()
+        self.assert_rejected()
+        version.write_text(original)
+        link = self.root / ctl.DEVICE / "driver/module"
+        link.unlink()
+        link.symlink_to(self.put("module/acer_wmi/initstate", "live").parent)
+        self.assert_rejected()
+
+    def test_forced_or_missing_parameters_block_all_controls(self):
+        for name, expected in acer.PARAMETERS.items():
+            with self.subTest(parameter=name):
+                path = self.module.parent / "parameters" / name
+                path.write_text("Y" if expected == "N" else "1")
+                self.assert_rejected()
+                path.unlink()
+                self.assert_rejected()
+                path.write_text(expected)
+
+    def test_profile_requires_one_identified_acer_provider(self):
+        provider = self.root / acer.PROVIDER
+        second = self.put(acer.PROVIDER.parent / "platform-profile-1/name", "another")
+        self.assert_rejected((PROFILE,))
+        second.parent.rename(self.root / "removed")
+        (provider / "name").write_text("another")
+        self.assert_rejected((PROFILE,))
+        (provider / "name").write_text("acer-wmi")
+        (provider / "device").unlink()
+        (provider / "device").symlink_to(self.root / "devices/platform")
+        self.assert_rejected((PROFILE,))
+        provider.rename(self.root / "missing")
+        self.assert_rejected((PROFILE,))
+
     def test_driver_disappears_or_returns_invalid_state(self):
         self.module.write_text("going")
-        for req in (FAN, BATTERY, TIMEOUT, EFFECT, ZONES):
-            with self.assertRaises(ctl.Denied):
-                self.apply(req)
+        self.assert_rejected()
         self.module.write_text("live")
-        self.put("class/dmi/id/product_name", "Unknown")
-        for req in (EFFECT, ZONES):
-            with self.assertRaises(ctl.Denied):
-                self.apply(req)
         self.fan.write_text("0,101")
         self.timeout.write_text("error")
         self.battery.write_text("-1")

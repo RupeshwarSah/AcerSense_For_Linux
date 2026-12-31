@@ -1,0 +1,130 @@
+{
+  "version": 2,
+  "statuses": [
+    "Hardware verified",
+    "Upstream documented",
+    "Fixture tested",
+    "Experimental",
+    "Unsupported",
+    "Unknown"
+  ],
+  "targets": [
+    {
+      "manufacturer": "Acer",
+      "models": [
+        "Nitro AN16-41",
+        "Nitro AN16-42",
+        "Nitro AN16-43",
+        "Nitro AN17-51",
+        "Nitro AN515-57",
+        "Nitro AN515-58",
+        "Nitro AN517-41",
+        "Nitro AN517-54",
+        "Nitro ANV16-41",
+        "Nitro ANV16-71"
+      ],
+      "backend": "Linuwu-Sense",
+      "revision": "168E4B20C273E3937117FDF",
+      "interfaces": [
+        "nitro_sense",
+        "driver/module",
+        "platform-profile for modes"
+      ],
+      "capabilities": [
+        "fan_speed",
+        "profiles",
+        "battery_limiter",
+        "backlight_timeout"
+      ],
+      "restrictions": "Per-file discovery. RGB only on Predator PHN16-71 and PHIN16-71. AC except Balanced. No Turbo.",
+      "evidence": "docs/Architecture.md, tests/test_registry.py. PHN16-71 read-only host check.",
+      "status": "Fixture tested"
+    },
+    {
+      "manufacturer": "Acer",
+      "models": [
+        "Predator PHN16-71",
+        "Predator PHIN16-71",
+        "Predator PHN16-72",
+        "Predator PHN16-73",
+        "Predator PH16-72",
+        "Predator PH18-71",
+        "Predator PH18-73",
+        "Predator PTX17-71"
+      ],
+      "backend": "Linuwu-Sense",
+      "revision": "168E4B20C273E3937117FDF",
+      "interfaces": [
+        "predator_sense",
+        "driver/module",
+        "platform-profile for modes"
+      ],
+      "capabilities": [
+        "fan_speed",
+        "profiles",
+        "battery_limiter",
+        "backlight_timeout"
+      ],
+      "restrictions": "Per-file discovery. RGB only on Predator PHN16-71 and PHIN16-71. AC except Balanced. No Turbo.",
+      "evidence": "docs/Architecture.md, tests/test_registry.py. PHN16-71 read-only host check.",
+      "status": "Fixture tested"
+    },
+    {
+      "manufacturer": "Acer",
+      "models": [
+        "Predator PH315-52",
+        "Predator PH315-53"
+      ],
+      "backend": "Linux",
+      "revision": "any",
+      "interfaces": [
+        "hwmon where exposed"
+      ],
+      "capabilities": [
+        "monitoring"
+      ],
+      "restrictions": "Opt-in quirks",
+      "evidence": "docs/Architecture.md",
+      "status": "Experimental"
+    },
+    {
+      "manufacturer": "Acer",
+      "models": [
+        "Nitro AN515-54",
+        "Nitro AN515-44",
+        "Nitro AN515-45",
+        "Nitro AN515-55",
+        "Nitro ANV15-52",
+        "Nitro ANV16S-41"
+      ],
+      "backend": "Linux",
+      "revision": "any",
+      "interfaces": [
+        "hwmon where exposed"
+      ],
+      "capabilities": [
+        "monitoring"
+      ],
+      "restrictions": "Different or ambiguous firmware paths",
+      "evidence": "docs/Architecture.md",
+      "status": "Unsupported"
+    },
+    {
+      "manufacturer": "Acer",
+      "models": [
+        "Other"
+      ],
+      "backend": "Linux",
+      "revision": "any",
+      "interfaces": [
+        "hwmon where exposed"
+      ],
+      "capabilities": [
+        "monitoring"
+      ],
+      "restrictions": "No positive identification",
+      "evidence": "docs/Architecture.md",
+      "status": "Unknown"
+    }
+  ]
+}

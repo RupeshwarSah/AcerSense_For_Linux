@@ -102,18 +102,14 @@ def read_keyboard(root=Path("/sys")):
     effects = keys / "four_zone_mode"
     # Other model quirks in Linuwu-Sense use HID or scaled brightness.
     # Their capabilities and readback cannot be inferred from the filenames.
-    try:
-        active = (platform / "driver/module").resolve(strict=True) == root / "module/linuwu_sense"
-    except (OSError, RuntimeError):
-        active = False
-    active = active and read(root / "module/linuwu_sense/initstate") == "live"
+    from .backends.acer import identify
+    group, _ = identify(root, read)
+    active = bool(group)
     status = None
-    if active:
-        for group in ("predator_sense", "nitro_sense"):
-            path = platform / group / "backlight_timeout"
-            if path.is_file():
-                status = {"0": False, "1": True}.get(read(path))
-                break
+    if group:
+        path = platform / group / "backlight_timeout"
+        if path.is_file() and path.resolve() == path:
+            status = {"0": False, "1": True}.get(read(path))
     verified = (active and read(dmi / "sys_vendor") == "Acer"
                 and read(dmi / "product_name") in ("Predator PHN16-71", "Predator PHIN16-71"))
     if not verified:

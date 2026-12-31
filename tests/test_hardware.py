@@ -3,6 +3,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from . import acer_fixture as acer
+else:
+    import acer_fixture as acer
+
 from vane import hardware as hw
 
 
@@ -11,8 +16,7 @@ class HardwareTest(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.put("class/dmi/id/sys_vendor", "Acer")
-        self.put("class/dmi/id/product_name", "Predator PHN16-71")
+        acer.attach(self.root)
         self.put("class/power_supply/ACAD/type", "Mains")
         self.put("class/power_supply/ACAD/online", "1")
         self.put("firmware/acpi/platform_profile", "balanced")
@@ -72,14 +76,16 @@ class HardwareTest(unittest.TestCase):
             control.apply(request, self.root, lambda *_: None)
 
     def test_both_linuwu_controllers_and_fan_order(self):
-        for path in reversed(hw.FAN_FILES):
-            self.put(path.relative_to(hw.SYS), "40,65")
-            state = self.state()
-            self.assertEqual(state.applied, (40, 65))
-            self.assertEqual(state.controller, path)
-            self.assertEqual(state.fans, (hw.Fan("CPU fan", 1732, 0, 51),
-                                          hw.Fan("GPU fan", 0, 1, None)))
-            self.assertEqual(hw.fan_command(path, (0, 100)), f"echo 0,100 | sudo tee {path}")
+        for nitro, path in ((True, hw.FAN_FILES[1]), (False, hw.FAN_FILES[0])):
+            with self.subTest(controller=path):
+                acer.set_family(self.root, nitro=nitro)
+                self.put(path.relative_to(hw.SYS), "40,65")
+                state = self.state()
+                self.assertEqual(state.applied, (40, 65))
+                self.assertEqual(state.controller, path)
+                self.assertEqual(state.fans, (hw.Fan("CPU fan", 1732, 0, 51),
+                                              hw.Fan("GPU fan", 0, 1, None)))
+                self.assertEqual(hw.fan_command(path, (0, 100)), f"echo 0,100 | sudo tee {path}")
 
     def test_missing_sensor_and_bad_data(self):
         self.put(hw.FAN_FILES[0].relative_to(hw.SYS), "101,20")
@@ -91,6 +97,7 @@ class HardwareTest(unittest.TestCase):
         self.assertEqual([fan.channel for fan in state.fans], [0, 1])
 
     def test_other_linux_machine(self):
+        acer.detach(self.root)
         self.put("class/dmi/id/sys_vendor", "Vendor")
         self.put("class/dmi/id/product_name", "Model")
         self.put("class/hwmon/hwmon42/name", "other")

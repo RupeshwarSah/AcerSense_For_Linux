@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from .backends import registry, acer as acer_backend
 import os
 import re
 import shutil
@@ -65,6 +66,7 @@ class State:
     backend: str
     limiter: bool | None = None
     driver: bool = False
+    report: registry.Report | None = None
 
     @property
     def selected(self):
@@ -154,11 +156,12 @@ def inspect_system(root=SYS):
     model = product or vendor or "Linux laptop"
     if vendor and vendor.lower() not in model.lower() and product:
         model = f"{vendor} {product}"
+    report = registry.discover(root, read)
     controller = None
     applied = None
     for path in FAN_FILES:
         local = root / path.relative_to(SYS)
-        if local.is_file():
+        if report.permits("fan") and path.parent.name == report.group and local.is_file():
             controller = path
             applied = parse_pair(read(local))
             break
@@ -172,18 +175,24 @@ def inspect_system(root=SYS):
     if not choices and not acer and root == SYS and not profile.exists():
         modes, current = daemon_profiles()
         backend = "daemon"
-    driver = (root / ACER / "driver/module").resolve() == root / "module/linuwu_sense"
+    driver = bool(report.group)
+    if acer and not (driver and acer_backend.profile_provider(root, read)):
+        modes = {}
+        report.issues.append("No verified Acer platform profile provider")
+    if modes:
+        report.add("profile", backend, "control")
     limiter = None
-    if driver and "PH315-52" not in model:
-        for group in ("predator_sense", "nitro_sense"):
-            raw = read(root / ACER / group / "battery_limiter")
-            if raw in ("1", "0"):
-                limiter = raw == "1"
-                break
-    if not driver and root == SYS:
-        controller = applied = None
+    if report.permits("battery"):
+        raw = read(root / ACER / report.group / "battery_limiter")
+        limiter = {"0": False, "1": True}.get(raw)
+        if limiter is None:
+            report.capabilities.pop("battery")
+            report.issues.append("Battery limiter state unavailable")
+    if controller and applied is None:
+        report.capabilities.pop("fan")
+        report.issues.append("No valid fan target readback")
     return State(model, power_source(root, acer), fan_sensors(root, controller is not None),
-                 controller, applied, modes, current, acer, backend, limiter, driver)
+                 controller, applied, modes, current, acer, backend, limiter, driver, report)
 
 
 def profile_request(state, label):

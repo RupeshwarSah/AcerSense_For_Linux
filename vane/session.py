@@ -1,6 +1,7 @@
 """One PolicyKit child per unlock, with bounded private replies."""
 from pathlib import Path
 from threading import Thread
+import hashlib
 import json
 import stat
 import subprocess
@@ -21,13 +22,45 @@ def trusted(path, mode):
             and stat.S_IMODE(st.st_mode) == mode)
 
 
-def installed():
-    try:
-        return (trusted(HELPER, 0o755) and trusted(POLICY, 0o644)
-                and HELPER.read_bytes() == (ROOT / "helper/control.py").read_bytes()
-                and POLICY.read_bytes() == (ROOT / "helper" / POLICY.name).read_bytes())
-    except OSError:
+V1 = "c01565577cc696943492327887496c1a1ca14247106c6ba4a400df63c17d6f28"
+POLICY_HASH = "35cb822948897374175421634e5e867e0e52f771570352cfbdd43e6fa918fe34"
+
+
+def legacy_ready(payload=None):
+    from . import hardware
+    from .backends.acer import local_v1_compatible
+    if not local_v1_compatible(hardware.SYS, hardware.read):
         return False
+    state = hardware.inspect_system()
+    operations = {"fan", "battery", "profile", "timeout", "zones", "effect"}
+    if not all(state.report.permits(op) for op in operations):
+        return False
+    base = hardware.SYS / hardware.ACER / "predator_sense"
+    if hardware.read(base / "backlight_timeout") not in ("0", "1"):
+        return False
+    if payload is None:
+        return True
+    op = payload.get("op")
+    return op in operations and (op != "profile" or not state.blocked(payload.get("mode")))
+
+
+def installation(payload=None):
+    try:
+        if not (trusted(HELPER, 0o755) and trusted(POLICY, 0o644)
+                and hashlib.sha256(POLICY.read_bytes()).hexdigest() == POLICY_HASH):
+            return None
+        data = HELPER.read_bytes()
+        if hashlib.sha256(data).hexdigest() == V1:
+            return "legacy" if legacy_ready(payload) else None
+        if data == (ROOT / "helper/control.py").read_bytes():
+            return "current"
+    except (OSError, RuntimeError, ValueError, TypeError):
+        pass
+    return None
+
+
+def installed():
+    return bool(installation())
 
 
 def failure(code):
@@ -41,6 +74,7 @@ class Session:
     def __init__(self, changed):
         self.changed = changed
         self.child = None
+        self.generation = None
         self.unlocked = False
         self.pending = None
         self.timer = 0
@@ -50,6 +84,10 @@ class Session:
             return
         if not installed():
             self.changed("Helper missing or outdated. See Settings for setup.")
+            return
+        self.generation = installation()
+        if not self.generation:
+            self.changed("Hardware configuration changed. Refresh and try again.")
             return
         try:
             self.child = subprocess.Popen(
@@ -92,6 +130,9 @@ class Session:
             GLib.source_remove(self.timer)
             self.timer = 0
         if not self.unlocked and message == {"ready": 1}:
+            if self.generation and installation() != self.generation:
+                self.close("Hardware verification failed.")
+                return
             self.unlocked = True
             self.changed("")
         elif self.pending and isinstance(message, dict):
@@ -107,6 +148,10 @@ class Session:
     def request(self, payload, callback):
         if not self.unlocked or self.pending:
             callback("", "Unlock the controls and wait for pending changes to finish.")
+            return
+        if self.generation and installation(payload) != self.generation:
+            self.close("Hardware configuration changed. Controls locked.")
+            callback("", "Check the driver and unlock again.")
             return
         frame = json.dumps(payload, separators=(",", ":")).encode("ascii") + b"\n"
         if len(frame) > 512:

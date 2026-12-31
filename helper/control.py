@@ -14,6 +14,22 @@ SYS = Path("/sys")
 DEVICE = Path("devices/platform/acer-wmi")
 MAX_FRAME = 512
 
+# This allowlist is part of the installed executable. No configuration or
+# compatibility data from the desktop process can authorize a write.
+ACER_MODELS = {
+    "predator_sense": frozenset("Predator " + model for model in (
+        "PHN16-71", "PHIN16-71", "PHN16-72", "PHN16-73", "PH16-72", "PH18-71",
+        "PH18-73", "PTX17-71")),
+    "nitro_sense": frozenset("Nitro " + model for model in (
+        "AN16-41", "AN16-42", "AN16-43", "AN17-51", "AN515-57", "AN515-58",
+        "AN517-41", "AN517-54", "ANV16-41", "ANV16-71")),
+}
+LINUWU_REVISION = "168E4B20C273E3937117FDF"
+LINUWU_DEFAULTS = {
+    "force_series": "0", "force_caps": "-1", "predator_v4": "N",
+    "nitro_v4": "N", "experimental_ph315_predator_v4": "N", "ec_raw_mode": "N",
+}
+
 
 class Denied(ValueError):
     pass
@@ -88,6 +104,46 @@ def read(path):
         return ""
 
 
+def acer_group(root):
+    """Recheck model, bound driver, revision and interface for each request."""
+    if read(root / "class/dmi/id/sys_vendor") != "Acer":
+        return None
+    model = read(root / "class/dmi/id/product_name")
+    group = next((key for key, models in ACER_MODELS.items() if model in models), None)
+    if group is None:
+        return None
+    device = root / DEVICE
+    module = root / "module/linuwu_sense"
+    link = device / "driver/module"
+    try:
+        if not link.is_symlink() or link.resolve(strict=True) != module:
+            return None
+        # Count even dangling links as conflicting groups.
+        groups = {entry.name for entry in device.iterdir() if entry.name in ACER_MODELS}
+        interface = device / group
+        if groups != {group} or not interface.is_dir() or interface.resolve(strict=True) != interface:
+            return None
+    except (OSError, RuntimeError):
+        return None
+    if read(module / "initstate") != "live" or read(module / "srcversion") != LINUWU_REVISION:
+        return None
+    if any(read(module / "parameters" / key) != value for key, value in LINUWU_DEFAULTS.items()):
+        return None
+    return group
+
+
+def acer_profile_provider(root):
+    """A global ACPI profile write can affect every registered provider."""
+    try:
+        providers = list((root / "class/platform-profile").iterdir())
+        if len(providers) != 1 or read(providers[0] / "name") != "acer-wmi":
+            return False
+        link = providers[0] / "device"
+        return link.is_symlink() and link.resolve(strict=True) == root / DEVICE
+    except (OSError, RuntimeError):
+        return False
+
+
 def destination(root, op, value):
     device = root / DEVICE
     model = read(root / "class/dmi/id/product_name")
@@ -95,7 +151,10 @@ def destination(root, op, value):
     if op == "profile":
         profile = root / "firmware/acpi/platform_profile"
         options = read(profile.with_name("platform_profile_choices")).split()
-        acer = device.exists() or re.search(r"acer|predator|\bnitro\b", vendor + model, re.I)
+        acer = os.path.lexists(device) or re.search(r"acer|predator|\bnitro\b", vendor + " " + model, re.I)
+        if acer:
+            require(acer_group(root) and acer_profile_provider(root),
+                    "Unverified Acer profile provider or hardware.")
         if not acer and not profile.exists() and not options:
             return None, {"Quiet": "power-saver", "Balanced": "balanced",
                           "Performance": "performance"}[value]
@@ -111,22 +170,15 @@ def destination(root, op, value):
         require(target, "This profile is unavailable.")
         return profile, target
 
-    require((device / "driver/module").resolve() == root / "module/linuwu_sense"
-            and read(root / "module/linuwu_sense/initstate") == "live",
-            "Linuwu-Sense is not active.")
+    group = acer_group(root)
+    require(group, "Unverified Acer model or Linuwu-Sense interface.")
     if op in ("zones", "effect"):
         require(vendor == "Acer" and model in ("Predator PHN16-71", "Predator PHIN16-71"),
                 "Unverified keyboard model.")
         name = "per_zone_mode" if op == "zones" else "four_zone_mode"
         return device / "four_zoned_kb" / name, value
-    if op == "battery":
-        require("PH315-52" not in model, "Battery protection is unsupported on this model.")
     name = {"fan": "fan_speed", "battery": "battery_limiter", "timeout": "backlight_timeout"}[op]
-    for group in ("predator_sense", "nitro_sense"):
-        path = device / group / name
-        if path.is_file():
-            return path, value
-    raise Denied("Driver control unavailable.")
+    return device / group / name, value
 
 
 def safe_write(path, value):

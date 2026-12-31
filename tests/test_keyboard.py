@@ -7,6 +7,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
+if __package__:
+    from . import acer_fixture as acer
+else:
+    import acer_fixture as acer
+
 from vane.keyboard import (KeyboardState, MAX_PRESETS, clean_presets, hex_color,
                            read_keyboard, valid_effect, valid_preset)
 
@@ -16,18 +21,10 @@ class KeyboardDataTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        acer.attach(self.root)
         self.model = self.root / "class/dmi/id/product_name"
-        self.model.parent.mkdir(parents=True)
-        self.model.write_text("Predator PHN16-71\n")
-        self.model.with_name("sys_vendor").write_text("Acer")
-        module = self.root / "module/linuwu_sense"
-        module.mkdir(parents=True)
-        (module / "initstate").write_text("live")
-        platform = self.root / "devices/platform/acer-wmi"
-        (platform / "driver").mkdir(parents=True)
-        (platform / "driver/module").symlink_to(module)
+        platform = self.root / acer.DEVICE
         self.timeout = platform / "predator_sense/backlight_timeout"
-        self.timeout.parent.mkdir()
         keys = platform / "four_zoned_kb"
         keys.mkdir()
         self.zones = keys / "per_zone_mode"
@@ -59,10 +56,12 @@ class KeyboardDataTests(unittest.TestCase):
 
     def test_known_timeout_only_with_live_driver(self):
         self.timeout.write_text("1")
-        self.model.write_text("Other")
         state = read_keyboard(self.root)
         self.assertFalse(state.supported)
         self.assertIs(state.timeout, True)
+        self.model.write_text("Other")
+        self.assertIsNone(read_keyboard(self.root).timeout)
+        self.model.write_text("Predator PHN16-71")
         (self.root / "module/linuwu_sense/initstate").write_text("going")
         self.assertIsNone(read_keyboard(self.root).timeout)
 

@@ -380,6 +380,8 @@ class Window(Gtk.ApplicationWindow):
         self.model.set_text(state.model)
         self.model.set_tooltip_text(state.model)
         self.state = state
+        if self.session.generation == "legacy" and self.session.child and not session.installed():
+            self.session.close("Hardware configuration changed. Controls locked.")
         self.snapshot = snap or self.snapshot
         self.kb = keys or self.kb
         self.fans.observe(state.applied, self.reset_targets)
@@ -550,7 +552,7 @@ class Window(Gtk.ApplicationWindow):
                     card.scale.set_sensitive(draft.editing == "Custom" and not self.busy)
         finally:
             self.updating = False
-        self.fan_active.set_text("Active   ·   " + fans.mode(state.applied))
+        self.fan_active.set_text("Driver target   ·   " + fans.mode(state.applied))
         if not state.controller or state.applied is None:
             self.explain.set_text(self.unavailable.get_text())
             return
@@ -585,7 +587,21 @@ class Window(Gtk.ApplicationWindow):
         self.copy_icon.render()
         return False
 
+    def check_fallback(self):
+        try:
+            current = hardware.inspect_system()
+            if (current.controller and current.applied is not None
+                    and current.controller == self.state.controller
+                    and self.command.get_text() == hardware.fan_command(current.controller, self.fans.targets)):
+                return True
+        except (OSError, ValueError, RuntimeError):
+            pass
+        self.show_error("Controller changed. Refresh before preparing a command.")
+        return False
+
     def copy(self):
+        if not self.check_fallback():
+            return
         self.get_clipboard().set(self.command.get_text())
         self.reset_copy()
         self.copy_text.set_text("Copied")
@@ -594,6 +610,8 @@ class Window(Gtk.ApplicationWindow):
         self.copy_timer = GLib.timeout_add(1800, self.reset_copy)
 
     def run(self):
+        if not self.check_fallback():
+            return
         self.show_error("")
         try:
             process = terminal.open_terminal(self.state.controller, self.fans.targets)

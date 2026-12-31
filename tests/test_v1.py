@@ -84,21 +84,27 @@ class V1Test(unittest.TestCase):
         desktop.gio, desktop.glib = Gio, GLib
         desktop.active = lambda: True
         desktop.bus = Mock()
-        get_profiles = GLib.Variant("(v)", (GLib.Variant("aa{sv}", [
-            {"Profile": GLib.Variant("s", "power-saver")}]),))
-        desktop.bus.call_sync.side_effect = [
-            get_profiles, GLib.Variant("()", ()),
-            GLib.Variant("(v)", (GLib.Variant("s", "power-saver"),))]
-        with tempfile.TemporaryDirectory() as tmp:
-            result = control.apply(dict(op="profile", mode="Quiet"), Path(tmp),
-                                   writer=Mock(), daemon=desktop.power_profile)
+        from unittest.mock import patch
+        responses = [[control.PPD[0]], ":1.22", 0,
+                     {"Profiles": [{"Profile": "power-saver"}], "ActiveProfile": "power-saver"},
+                     ":1.22", None, "power-saver"]
+        desktop.bus.call_sync.side_effect = [Mock(unpack=lambda v=v: (v,)) for v in responses]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(control, "SYS", Path(tmp)):
+            dmi = Path(tmp) / "class/dmi/id"
+            dmi.mkdir(parents=True)
+            (dmi / "sys_vendor").write_text("Example")
+            result = desktop.dispatch(dict(op="service_profile", mode="Quiet"))
             self.assertEqual(result, "confirmed")
         calls = desktop.bus.call_sync.call_args_list
-        self.assertEqual([c.args[3] for c in calls], ["Get", "Set", "Get"])
-        self.assertEqual(calls[1].args[4].unpack(),
+        self.assertEqual([c.args[3] for c in calls],
+                         ["ListNames", "GetNameOwner", "GetConnectionUnixUser", "GetAll",
+                          "GetNameOwner", "Set", "Get"])
+        self.assertTrue(all(c.args[6] == Gio.DBusCallFlags.NO_AUTO_START for c in calls))
+        self.assertEqual(calls[-2].args[0], ":1.22")
+        self.assertEqual(calls[-2].args[4].unpack(),
                          ("org.freedesktop.UPower.PowerProfiles", "ActiveProfile", "power-saver"))
         with self.assertRaises(control.Denied):
-            desktop.power_profile("Turbo")
+            desktop.dispatch(dict(op="service_profile", mode="Turbo"))
 
     def test_setup_stages_immutable_data_without_privileged_execution(self):
         from unittest.mock import Mock

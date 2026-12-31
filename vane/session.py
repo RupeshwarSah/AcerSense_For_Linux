@@ -31,7 +31,9 @@ def legacy_ready(payload=None):
     from .backends.acer import local_v1_compatible
     if not local_v1_compatible(hardware.SYS, hardware.read):
         return False
-    state = hardware.inspect_system()
+    from .backends.power import Managers
+    checking_profile = payload and payload.get("op") == "profile"
+    state = hardware.inspect_system(managers=None if checking_profile else Managers())
     operations = {"fan", "battery", "profile", "timeout", "zones", "effect"}
     if not all(state.report.permits(op) for op in operations):
         return False

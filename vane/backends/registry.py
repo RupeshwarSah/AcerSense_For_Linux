@@ -48,6 +48,7 @@ class Report:
     def summary(self):
         return "\n".join([f"{self.vendor}  ·  {self.model}  ·  Linux {self.kernel}",
                           f"{self.driver}  ·  {self.revision or 'Revision unavailable'}",
+                          *[f"Service  ·  {s}" for s in self.services],
                           *[f"{key.capitalize()}  ·  {c.provider}  ·  {c.access}"
                             for key, c in self.capabilities.items()], *self.issues])
 

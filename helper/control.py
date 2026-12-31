@@ -13,6 +13,10 @@ EXEC = Path("/usr/libexec/vane-helper")
 SYS = Path("/sys")
 DEVICE = Path("devices/platform/acer-wmi")
 MAX_FRAME = 512
+PPD = ("org.freedesktop.UPower.PowerProfiles", "net.hadess.PowerProfiles")
+UNITS = ("tlp.service", "auto-cpufreq.service", "asusd.service", "legiond.service",
+         "tuned.service", "tuned-ppd.service", "power-profiles-daemon.service")
+
 
 # This allowlist is part of the installed executable. No configuration or
 # compatibility data from the desktop process can authorize a write.
@@ -63,6 +67,16 @@ def integer(n, maximum):
 def validate(req):
     """Convert a single typed operation into a canonical driver value."""
     op = req.get("op")
+    if op in LIMIT_OPS:
+        require(req.keys() == {"op", "index", "before", "value"} and integer(req["index"], 0))
+        for n in (req["before"], req["value"]):
+            if op in ("conservation", "charge_type"):
+                allowed = ("Standard", "Long_Life") if op == "conservation" else (
+                    "Standard", "Adaptive", "Trickle", "Custom")
+                require(type(n) is str and n in allowed)
+            else:
+                require(integer(n, 255 if op == "brightness" else 100))
+        return req["value"]
     if op == "fan":
         require(req.keys() == {"op", "cpu", "gpu", "confirmed"})
         a, b = req["cpu"], req["gpu"]
@@ -70,7 +84,7 @@ def validate(req):
         require(req["confirmed"] or not (0 < a < 40 or 0 < b < 40),
                 "Confirm low fixed fan speeds before applying.")
         return f"{a},{b}"
-    if op == "profile":
+    if op in ("profile", "service_profile"):
         require(req.keys() == {"op", "mode"})
         require(req["mode"] in ("Balanced", "Quiet", "Performance"))
         return req["mode"]
@@ -144,6 +158,126 @@ def acer_profile_provider(root):
         return False
 
 
+# The helper has a self-contained copy. A parity test guards against divergence.
+LIMIT_OPS = ("brightness", "start", "end", "charge_type", "conservation")
+
+
+def _plain(path):
+    return path.is_file() and not path.is_symlink() and path.resolve(strict=True) == path
+
+
+def _level(path, read):
+    raw = read(path) if _plain(path) else ""
+    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", raw):
+        raise ValueError("Invalid level")
+    return int(raw)
+
+
+def _bound(root, device, driver, module):
+    path = root / "bus/platform/drivers" / driver
+    mod = root / "module" / module
+    return ((device / "driver").is_symlink() and (device / "driver").resolve() == path
+            and (path / "module").is_symlink() and (path / "module").resolve() == mod
+            and (mod / "initstate").read_text(encoding="ascii").strip() == "live")
+
+
+def _light(root, read):
+    leds = list((root / "class/leds").glob("*kbd_backlight*"))
+    if len(leds) != 1 or not re.fullmatch(r"[\w.:-]{1,64}:kbd_backlight", leds[0].name, re.ASCII):
+        return {}
+    light = leds[0].resolve(strict=True)
+    device = light.parent.parent
+    if (not light.is_relative_to(root / "devices/platform") or light.parent.name != "leds"
+            or light.name != leds[0].name or (light / "device").resolve() != device
+            or not (device / "driver").is_symlink()
+            or (device / "driver").resolve(strict=True).parent != root / "bus/platform/drivers"
+            or (light / "multi_intensity").exists()):
+        return {}
+    trigger = light / "trigger"
+    if os.path.lexists(trigger):
+        if not _plain(trigger) or [s for s in read(trigger).split() if "[" in s or "]" in s] != ["[none]"]:
+            return {}
+    path = light / "brightness"
+    high = _level(light / "max_brightness", read)
+    level = _level(path, read)
+    if not 1 <= high <= 255 or level > high:
+        return {}
+    return {"brightness": (path, level, tuple(range(high + 1)))}
+
+
+def _modes(path, read, allowed):
+    fields = read(path).split() if _plain(path) else []
+    choices = tuple(s.strip("[]") for s in fields)
+    if not set(choices) <= set(allowed) or len(choices) != len(set(choices)):
+        raise ValueError("Unknown mode")
+    current, = [s for s, field in zip(choices, fields) if field != s]
+    if "[" + current + "]" not in fields:
+        raise ValueError("Invalid selection")
+    return current, tuple(s for s in choices if s != "Fast")
+
+
+def _charge(root, read):
+    vendor = read(root / "class/dmi/id/sys_vendor")
+    if vendor not in ("LENOVO", "Dell Inc."):
+        return {}
+    supplies = root / "class/power_supply"
+    if [p.name for p in supplies.iterdir() if read(p / "type") == "Battery"] != ["BAT0"]:
+        return {}
+    bat = (supplies / "BAT0").resolve(strict=True)
+    device = bat.parent.parent
+    platform = root / "devices/platform"
+    drivers = root / "bus/platform/drivers"
+    if (not bat.is_relative_to(root / "devices") or bat != device / "power_supply/BAT0"
+            or device.name != "PNP0C0A:00" or (bat / "device").resolve() != device
+            or (device / "physical_node/driver").resolve(strict=True) != drivers / "acpi-battery"
+            or read(bat / "present") != "1" or read(bat / "scope") not in ("", "System")):
+        return {}
+    think = _bound(root, platform / "thinkpad_acpi", "thinkpad_acpi", "thinkpad_acpi")
+    idea = _bound(root, platform / "VPC2004:00", "ideapad_acpi", "ideapad_laptop")
+    dell = _bound(root, platform / "dell-laptop", "dell-laptop", "dell_laptop")
+    if sum((think, idea, dell)) != 1 or dell != (vendor == "Dell Inc."):
+        return {}
+    mode = bat / "charge_types"
+    first = bat / "charge_control_start_threshold"
+    last = bat / "charge_control_end_threshold"
+    if idea:
+        if first.exists() or last.exists():
+            return {}
+        active, choices = _modes(mode, read, ("Standard", "Long_Life", "Fast"))
+        if set(choices) != {"Standard", "Long_Life"} or active not in choices:
+            return {}
+        return {"conservation": (mode, active, choices)}
+    start, end = _level(first, read), _level(last, read)
+    lower, gap = (50, 5) if dell else (0, 1)
+    if not lower <= start <= end - gap or end > 100:
+        return {}
+    controls = {}
+    if dell:
+        active, choices = _modes(mode, read, ("Standard", "Adaptive", "Custom", "Trickle", "Fast"))
+        if active not in choices or "Custom" not in choices:
+            return {}
+        controls["charge_type"] = (mode, active, choices)
+        if active != "Custom":
+            return controls
+    elif mode.exists():
+        return {}
+    controls["start"] = (first, start, tuple(range(lower, end - gap + 1)))
+    controls["end"] = (last, end, tuple(range(start + gap, 101)))
+    return controls
+
+
+def _controls(root, read):
+    if os.path.lexists(root / "devices/platform/acer-wmi") or read(root / "class/dmi/id/sys_vendor") == "Acer":
+        return {}
+    result = {}
+    for check in (_light, _charge):
+        try:
+            result.update(check(root, read))
+        except (ValueError, RuntimeError, OSError):
+            continue
+    return result
+
+
 def destination(root, op, value):
     device = root / DEVICE
     model = read(root / "class/dmi/id/product_name")
@@ -155,6 +289,9 @@ def destination(root, op, value):
         if acer:
             require(acer_group(root) and acer_profile_provider(root),
                     "Unverified Acer profile provider or hardware.")
+        if not acer:
+            require(len(list((root / "class/platform-profile").glob("platform-profile*"))) <= 1,
+                    "Multiple platform providers.")
         if not acer and not profile.exists() and not options:
             return None, {"Quiet": "power-saver", "Balanced": "balanced",
                           "Performance": "performance"}[value]
@@ -197,6 +334,18 @@ def safe_write(path, value):
 def apply(req, root=SYS, writer=safe_write, daemon=None):
     value = validate(req)
     op = req["op"]
+    require(op != "service_profile", "Power service required.")
+    if op in LIMIT_OPS:
+        entry = _controls(root, read).get(op)
+        require(entry, "Hardware control unavailable.")
+        path, current, choices = entry
+        require(current == req["before"] and value in choices, "Hardware state changed. Refresh first.")
+        writer(path, str(value))
+        after = _controls(root, read).get(op)
+        require(after and after[0] == path, "Cannot verify device after change.")
+        if after[1] != value:
+            raise Denied(f"Driver reports {after[1]}. Requested setting unconfirmed.")
+        return "confirmed"
     path, target = destination(root, op, value)
     if path is None:
         require(op == "profile" and daemon, "No profile interface.")
@@ -239,33 +388,75 @@ class Desktop:
             self.glib.VariantType.new("(a{sv})"), self.gio.DBusCallFlags.NONE, 1200, None
         ).unpack()[0]
 
-    def power_profile(self, target):
-        """Fixed system-bus property, only on non-Acer systems without ACPI profiles."""
-        require(target in ("power-saver", "balanced", "performance"))
-        for interface in ("org.freedesktop.UPower.PowerProfiles", "net.hadess.PowerProfiles"):
-            def call(method, args):
-                return self.bus.call_sync(
-                    interface, "/" + interface.replace(".", "/"),
-                    "org.freedesktop.DBus.Properties", method, args, None,
-                    self.gio.DBusCallFlags.NONE, 1200, None).unpack()
+    def manager(self, req):
+        """Pin the active system bus owner and avoid automatic activation."""
+        bus, Gio, GLib = self.bus, self.gio, self.glib
+        def call(name, path, interface, method, args=None):
+            return bus.call_sync(name, path, interface, method, args, None,
+                                 Gio.DBusCallFlags.NO_AUTO_START, 700, None).unpack()[0]
 
-            def get(key):
-                return call("Get", self.glib.Variant("(ss)", (interface, key)))[0]
+        def dbus(method, name=None):
+            return call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                        method, GLib.Variant("(s)", (name,)) if name else None)
 
+        names = set(dbus("ListNames"))
+        services = [s for s in PPD if s in names]
+        units = set()
+        if "org.freedesktop.systemd1" in names:
+            rows = call("org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                        "org.freedesktop.systemd1.Manager", "ListUnitsByPatterns",
+                        GLib.Variant("(asas)", (["active", "activating"], UNITS)))
+            units = {row[0] for row in rows}
+        blocked = units.difference({"power-profiles-daemon.service", "tuned-ppd.service"})
+        if services and "tuned-ppd.service" in units:
+            blocked.discard("tuned.service")
+        if (blocked or (units and not services) or
+                {"tuned-ppd.service", "power-profiles-daemon.service"} <= units):
+            raise Denied("Conflicting power manager.")
+        if req["op"] not in ("profile", "service_profile"):
+            return None
+        if not services:
+            require(req["op"] == "profile", "Power manager unavailable.")
+            return None
+        owners = {dbus("GetNameOwner", name) for name in services}
+        require(len(owners) == 1 and dbus("GetConnectionUnixUser", next(iter(owners))) == 0,
+                "Power manager owner changed.")
+        owner, name = next(iter(owners)), services[0]
+        path = "/" + name.replace(".", "/")
+        interface = "org.freedesktop.DBus.Properties"
+        props = call(owner, path, interface, "GetAll", GLib.Variant("(s)", (name,)))
+        require(not props.get("ActiveProfileHolds") and not props.get("PerformanceInhibited"),
+                "Power profile held or inhibited.")
+        if req["op"] == "profile":
+            require(acer_group(SYS), "Profile provider changed. Refresh first.")
+            return None
+        target = {"Quiet": "power-saver", "Balanced": "balanced", "Performance": "performance"}[req["mode"]]
+        require(props["ActiveProfile"] in ("power-saver", "balanced", "performance")
+                and any(p["Profile"] == target for p in props["Profiles"]), "Profile unavailable.")
+        require(self.active() and dbus("GetNameOwner", name) == owner, "Session or owner changed.")
+        bus.call_sync(owner, path, interface, "Set",
+                      GLib.Variant("(ssv)", (name, "ActiveProfile", GLib.Variant("s", target))),
+                      None, Gio.DBusCallFlags.NO_AUTO_START, 1200, None)
+        actual = call(owner, path, interface, "Get", GLib.Variant("(ss)", (name, "ActiveProfile")))
+        require(actual == target, "Profile not confirmed.")
+        return "confirmed"
+
+    def dispatch(self, req):
+        validate(req)
+        if req["op"] == "service_profile":
+            brand = " ".join(read(SYS / "class/dmi/id" / f) for f in ("sys_vendor", "product_name"))
+            require(brand.strip() and not os.path.lexists(SYS / DEVICE)
+                    and not re.search(r"acer|predator|\bnitro\b", brand, re.I))
+        if req["op"] in ("profile", "service_profile", "battery", *LIMIT_OPS):
             try:
-                profiles = get("Profiles")
-            except self.glib.Error:
-                continue
-            require(any(p["Profile"] == target for p in profiles), "Profile unavailable.")
+                status = self.manager(req)
+            except (self.glib.Error, TypeError, KeyError, IndexError, AttributeError):
+                raise Denied("Cannot verify power managers.") from None
+            if req["op"] == "service_profile":
+                require(status == "confirmed")
+                return status
             require(self.active(), "Desktop no longer active.")
-            try:
-                call("Set", self.glib.Variant("(ssv)", (interface, "ActiveProfile",
-                                                       self.glib.Variant("s", target))))
-                require(get("ActiveProfile") == target, "Profile not confirmed.")
-            except self.glib.Error:
-                raise Denied("Power service rejected the change.") from None
-            return "confirmed"
-        raise Denied("Power service unavailable.")
+        return apply(req)
 
     def active(self):
         p = self.properties(self.path, "Session")
@@ -340,7 +531,7 @@ def main():
         require(stat.S_ISFIFO(os.fstat(pipe).st_mode) and
                 re.fullmatch(r"pipe:\[[0-9]+\]", os.readlink(f"/proc/self/fd/{pipe}")))
     desktop = Desktop(uid)
-    serve(0, 1, fd, desktop.active, lambda req: apply(req, daemon=desktop.power_profile))
+    serve(0, 1, fd, desktop.active, desktop.dispatch)
 
 
 if __name__ == "__main__":

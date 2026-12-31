@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "statuses": [
     "Hardware verified",
     "Upstream documented",
@@ -125,6 +125,66 @@
       "restrictions": "No positive identification",
       "evidence": "docs/Architecture.md",
       "status": "Unknown"
+    },
+    {
+      "manufacturer": "Various",
+      "models": [
+        "Interface dependent"
+      ],
+      "backend": "Linux",
+      "revision": "Mainline class ABI",
+      "interfaces": [
+        "See docs/Sensors.md"
+      ],
+      "capabilities": [
+        "cpu",
+        "gpu",
+        "battery",
+        "rpm",
+        "profile",
+        "brightness"
+      ],
+      "restrictions": "Per-device binding and readback required for control. No generic PWM.",
+      "evidence": "docs/Sensors.md",
+      "status": "Fixture tested"
+    },
+    {
+      "manufacturer": "LENOVO",
+      "models": [
+        "Interface dependent"
+      ],
+      "backend": "thinkpad_acpi / ideapad_laptop",
+      "revision": "Mainline class ABI",
+      "interfaces": [
+        "See docs/Limits.md"
+      ],
+      "capabilities": [
+        "start",
+        "end",
+        "conservation"
+      ],
+      "restrictions": "Per-device binding and readback required for control. No generic PWM.",
+      "evidence": "docs/Limits.md",
+      "status": "Fixture tested"
+    },
+    {
+      "manufacturer": "Dell Inc.",
+      "models": [
+        "Interface dependent"
+      ],
+      "backend": "dell_laptop",
+      "revision": "Mainline class ABI",
+      "interfaces": [
+        "See docs/Limits.md"
+      ],
+      "capabilities": [
+        "start",
+        "end",
+        "charge_type"
+      ],
+      "restrictions": "Per-device binding and readback required for control. No generic PWM.",
+      "evidence": "docs/Limits.md",
+      "status": "Fixture tested"
     }
   ]
 }

@@ -12,6 +12,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from . import hardware, terminal, config, fans, keyboard, session
+from .adaptive import Adjustments, Telemetry
 from .widgets import V, H, CENTER, box, label, space, button, toggle
 from .monitor import Monitor, Snapshot
 from .keyboard_ui import KeyboardPage
@@ -104,6 +105,12 @@ class Window(Gtk.ApplicationWindow):
         self.cooling = self.build_fans()
         self.keys = KeyboardPage(self)
         self.battery = BatteryPage(self)
+        self.telemetry = Telemetry(self)
+        self.limits = Adjustments(self)
+        self.led = Adjustments(self)
+        self.keys.prepend(self.led)
+        self.battery.append(self.limits)
+        self.overview.append(self.telemetry)
         self.settings = SettingsPage(self)
         self.stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
         self.nav = {}
@@ -401,9 +408,13 @@ class Window(Gtk.ApplicationWindow):
         self.refresh()
         if self.initial:
             self.initial = False
-            if self.config["startup"] and self.available:
+            if self.config["startup"] and self.available and self.can_control():
                 self.session.start()
         return False
+
+    def can_control(self):
+        report = self.state.report
+        return not report or any(report.permits(key) for key in report.capabilities)
 
     def refresh(self):
         if not self.state or self.closed:
@@ -416,6 +427,15 @@ class Window(Gtk.ApplicationWindow):
         self.overview.refresh(state, self.snapshot, fans.mode(state.applied), self.config["unit"])
         self.keys.refresh(self.kb, self.writable)
         self.battery.refresh(state, self.snapshot, self.writable)
+        self.telemetry.refresh(self.snapshot)
+        controls = state.report.extras.get("controls", ()) if state.report else ()
+        self.led.refresh(tuple(c for c in controls if c.op == "brightness"), self.writable)
+        self.limits.refresh(tuple(c for c in controls if c.op != "brightness"), self.writable)
+        if any(c.op == "brightness" for c in controls):
+            self.keys.message.set_visible(False)
+        self.auth_button.set_visible(bool(self.session.child) or self.can_control())
+        if not self.session.child:
+            self.auth_status.set_text("Controls locked" if self.can_control() else "Monitoring only")
         self.auth_button.set_sensitive(not self.installing)
         self.settings.refresh(state, self.kb)
         if self.stack.get_visible_child_name() == "Cooling":
@@ -451,6 +471,7 @@ class Window(Gtk.ApplicationWindow):
             note = "Unlock to change"
         self.mode_note.set_text(note)
         for name, (widget, icon) in self.options.items():
+            widget.set_visible(name in state.modes)
             reason = state.blocked(name)
             chosen = state.selected == name
             widget.set_sensitive(not reason and self.writable)

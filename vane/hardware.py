@@ -2,8 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from .backends import registry, acer as acer_backend
-import os
+from .backends import limits, power, registry, acer as acer_backend
 import re
 import shutil
 import subprocess
@@ -135,11 +134,11 @@ def fan_sensors(root, controllable):
 def daemon_profiles():
     """Fallback for non-Acer machines with power-profiles-daemon only."""
     tool = shutil.which("powerprofilesctl")
-    if not tool:
+    if tool != "/usr/bin/powerprofilesctl":
         return {}, ""
     try:
         listing = subprocess.run([tool, "list"], capture_output=True, text=True,
-                                 timeout=2, check=True, env={**os.environ, "LC_ALL": "C"})
+                                 timeout=2, check=True, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
     except (OSError, subprocess.SubprocessError):
         return {}, ""
     options = re.findall(r"^\s*(\*?)\s*(power-saver|balanced|performance):",
@@ -149,7 +148,7 @@ def daemon_profiles():
             next((key for star, key in options if star), ""))
 
 
-def inspect_system(root=SYS):
+def inspect_system(root=SYS, managers=None):
     dmi = root / "class/dmi/id"
     product = read(dmi / "product_name")
     vendor = read(dmi / "sys_vendor")
@@ -171,10 +170,21 @@ def inspect_system(root=SYS):
     current = read(profile)
     choices = read(profile.with_name("platform_profile_choices")).split()
     modes = platform_modes(choices, acer)
-    backend = "platform"
-    if not choices and not acer and root == SYS and not profile.exists():
-        modes, current = daemon_profiles()
-        backend = "daemon"
+    if managers is None:
+        managers = power.discover() if root == SYS else power.Managers()
+    report.services = managers.names
+    if managers.problem:
+        report.issues.append(managers.problem)
+    if not acer and len(list((root / "class/platform-profile").glob("platform-profile*"))) > 1:
+        modes = {}
+        report.issues.append("Multiple platform drivers. Direct profile control disabled.")
+    modes, current, backend = power.select(managers, acer, modes, current)
+    controls = limits.discover(root, read)
+    if managers.problem:
+        controls = ()
+    report.extras["controls"] = controls
+    for op in {c.op for c in controls}:
+        report.add(op, "Linux class device", "control")
     driver = bool(report.group)
     if acer and not (driver and acer_backend.profile_provider(root, read)):
         modes = {}
@@ -199,4 +209,4 @@ def profile_request(state, label):
     reason = state.blocked(label)
     if reason:
         raise RuntimeError(reason)
-    return {"op": "profile", "mode": label}
+    return {"op": "service_profile" if state.backend == "service" else "profile", "mode": label}

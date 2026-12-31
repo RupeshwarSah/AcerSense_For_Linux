@@ -224,6 +224,7 @@ class Overview(Gtk.Box):
 
     def refresh(self, state, snap, mode, unit):
         self.cpu.refresh(snap, unit)
+        self.gpu.set_visible(bool(snap.gpu_model))
         self.gpu.refresh(snap, unit)
         self.expander.set_visible(bool(snap.cores))
         if len(self.core_list) != len(snap.cores):
@@ -239,10 +240,13 @@ class Overview(Gtk.Box):
         self.mode.set_text(mode if state.controller else "Monitor only")
         for i, ((name, speed), rotor) in enumerate(zip(self.speed, self.rotors)):
             fan = state.fans[i] if i < len(state.fans) else None
+            rotor.get_parent().set_visible(fan is not None)
             name.set_text(fan.name if fan else "No sensor")
             speed.set_text(fmt(fan.rpm, " RPM") if fan else "—")
             rotor.update(None, bool(fan and fan.rpm))
         b = snap.battery
+        self.bat.get_parent().set_visible(b is not None)
+        self.actions.get_parent().set_visible(state.applied is not None)
         self.bat.set_text(fmt(b.percent, "%") if b else "—")
         self.charge.set_text("Battery  ·  " + (b.status if b else "Unavailable"))
         self.battery_bar.set_fraction((b.percent or 0) / 100 if b else 0)
@@ -369,7 +373,7 @@ class SettingsPage(Gtk.Box):
             access = "Unlocked" if self.window.session.unlocked else "Locked"
             self.driver_details.set_text(f"{state.report.summary()}\nHardware access  ·  {access}")
             self.docs.set_visible(state.acer)
-        driver = "Linuwu-Sense active" if state.driver else "Linuwu-Sense unavailable"
+        driver = state.report.driver if state.report else "Linux"
         keys = "Four-zone RGB" if kb and kb.supported else "RGB unavailable"
         profiles = ", ".join(state.modes) or "No system profiles"
         self.info.set_text(f"{state.model}   ·   {driver}   ·   {keys}\n{profiles}   ·   {len(state.fans)} fan channels")

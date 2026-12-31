@@ -1,0 +1,10 @@
+#!/usr/bin/python3 -IB
+"""Launch only the packaged desktop code."""
+import os
+import runpy
+import sys
+
+if os.geteuid() == 0:
+    sys.exit("Launch Vane as a normal desktop user.")
+sys.path.insert(0, "/usr/share/vane")
+runpy.run_module("vane", run_name="__main__", alter_sys=True)

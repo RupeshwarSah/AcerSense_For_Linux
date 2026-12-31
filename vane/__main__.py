@@ -5,7 +5,7 @@ if os.geteuid() == 0:
     sys.exit("Start Vane as your normal desktop user.")
 
 # Use the CPU renderer to avoid probing a sleeping dGPU during GTK startup.
-os.environ.setdefault("GSK_RENDERER", "cairo")
+os.environ.setdefault("GSK_RENDERER", "broadway" if os.getenv("GDK_BACKEND") == "broadway" else "cairo")
 
 try:
     from .ui import Vane

@@ -1,17 +1,39 @@
-# Hardware selection
+# Vane architecture
 
-The worker polls the static registry and independent hardware readers. A Report records each capability. Settings shows driver and access state. The compatibility matrix cannot enable controls. Unknown machines retain monitoring.
+Vane separates sensor readings, hardware capabilities and authorization. A laptop can report a sensor without exposing a matching control. A detected control still needs a valid session before Vane can apply a change through its helper.
 
-Acer requires exact DMI, bound module, live state, default parameters, revision and interface group. The new helper repeats these checks. A different srcversion fails closed. It identifies a module build without proving source provenance. Recheck driver compatibility after kernel changes.
+## Read path
 
-Linuwu-Sense V4 uses CPU then GPU percentages. Zero requests automatic on that channel and 100,100 requests maximum cooling. Readback is a cached target. Only hwmon RPM measures speed. Quiet may reset targets to automatic. A single Acer provider is required. Quiet and Performance require AC. Performance selects balanced-performance because performance selects Turbo. The battery limiter is a boolean 80% policy. RGB is limited to PHN16-71 and PHIN16-71. Mainline Acer WMI is monitor-only.
+The GTK application schedules collection on a worker thread. The desktop combines the static [backend registry](../vane/backends/registry.py) with independent CPU, graphics, fan, battery and keyboard readers. It updates widgets on the GTK main loop. Missing readings leave gaps in session history. History has a 15-minute retention window and a separate sample count limit.
 
-V1 compatibility applies only to the original PHN16-71 configuration and pinned installed files. It relies on desktop preflight plus V1's original privileged validation. It does not backport the newer privileged checks. Never install V1 as a compatibility layer.
+The registry records a provider and access level for each feature. Conflicting providers can disable a feature for the current discovery cycle. Vendor probes can restrict controls and show guidance. The [compatibility database](compatibility.json) describes evidence and limitations. Editing it cannot grant access. See [sensor semantics](Sensors.md), [platform support](Providers.md) and [charging and keyboard controls](Limits.md).
 
-See [Linuwu-Sense](https://github.com/0x7375646F/Linuwu-Sense/blob/4483b6c38b9bb963ac9ada9ca476578e0c63cc08/src/linuwu_sense.c), [Linux acer-wmi](https://github.com/torvalds/linux/blob/master/drivers/platform/x86/acer-wmi.c) and [platform profiles](https://docs.kernel.org/userspace-api/sysfs-platform_profile.html).
+## Change path
 
-## Generic providers
+1. The desktop checks the requested operation against the detected interfaces and session state. A profile click can act immediately. Fan targets require Apply. Combined presets require a separate review.
+2. PolicyKit authenticates the administrator when starting a new session. The normal-user desktop and the separately installed helper exchange bounded messages over private pipes.
+3. The V5 helper validates the operation and its fields independently, rechecks the graphical session and relevant hardware, then targets a fixed Linux interface or a verified system bus service.
+4. The helper checks the reported result. If lighting readback is unavailable, the UI distinguishes submission from confirmation. A preset stops after an unconfirmed step. Earlier steps can remain in effect.
 
-Monitoring runs independently of installation. See Sensors.md and Limits.md for signal and control contracts. The desktop and standalone helper independently resolve the active [power profiles service](https://upower.pages.freedesktop.org/power-profiles-daemon/gdbus-org.freedesktop.UPower.PowerProfiles.html), pin the bus owner, require a system account, reject inconsistent providers and respect profile holds. Absent a provider, one direct ACPI interface can supply profiles. On reviewed Acer hardware the service lacks a safe one-to-one mapping, so Vane uses only the Acer interface. OS power policy may change it later. Vane never reapplies a setting in response.
+The terminal fan preview is a separate, manual route. It does not share session authorization or automatic exit restoration. See [security boundaries](../SECURITY.md) before using either route.
 
-Generic controls require current helper bytes. Manual PWM, voltage, clocks, charge current, thermal policy and unknown interfaces are excluded. A manager conflict disables changes. The program never disables other tools.
+## Selecting a profile provider
+
+On eligible non-Acer systems, Vane prefers an active [power profiles service](https://upower.pages.freedesktop.org/power-profiles-daemon/gdbus-org.freedesktop.UPower.PowerProfiles.html). It verifies the service owner and checks for competing managers and profile holds. Without an active provider, a supported [Linux platform profile](https://docs.kernel.org/userspace-api/sysfs-platform_profile.html) interface can supply the choices. Vane never changes another service's configuration. External changes appear on refresh without Vane automatically reapplying its previous settings.
+
+## Acer controller contract
+
+The [Acer backend](../vane/backends/acer.py) checks exact DMI vendor and model, a live bound Linuwu-Sense module, reviewed revision, default parameters and a matching interface group. Each feature requires its own evidence. A different `srcversion` disables Acer controls even if the driver has a familiar name. That value identifies a build but cannot authenticate its source. Mainline Acer WMI can still supply monitoring.
+
+| Interface | Selection and interpretation |
+| --- | --- |
+| Fan targets | The reviewed Linuwu-Sense V4 interface takes CPU then GPU percentages. Zero delegates that channel to firmware. Readback is a cached target. Tachometers report actual RPM. |
+| Profiles | A single verified Acer provider is required. Performance maps to `balanced-performance` because the raw `performance` token can engage Turbo. Quiet and Performance require AC. Quiet may reset fan targets. |
+| Battery | The supported limiter toggles a fixed 80% policy. |
+| RGB | Four-zone controls require PHN16-71 or PHIN16-71 and the corresponding interfaces. |
+
+The desktop recognizes an existing, precisely matched V1 helper only on a restricted PHN16-71 configuration. Desktop checks cannot add the V5 helper's protections to that executable. Use the current helper for new installations.
+
+## Local data
+
+Preferences use a versioned JSON schema. Existing settings can load with no saved groups and exit restoration disabled. Saved groups are validated at load, review and application. Diagnostic export builds a separate field list and never serializes the whole desktop state. See [Using Vane](Using-Vane.md) and [installation and removal](Installation.md).

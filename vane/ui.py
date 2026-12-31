@@ -12,6 +12,10 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from . import hardware, terminal, config, fans, keyboard, session
+from . import presets
+from .trends import Trends, Resources
+from .preset_ui import PresetPage
+from .diagnostics import Diagnostics
 from .adaptive import Adjustments, Telemetry
 from .widgets import V, H, CENTER, box, label, space, button, toggle
 from .monitor import Monitor, Snapshot
@@ -87,6 +91,10 @@ class Window(Gtk.ApplicationWindow):
         self.set_size_request(920, 550)
         self.add_css_class("vane")
         self.closed = self.busy = self.polling = self.updating = False
+        from collections import deque
+        self.errors = deque(maxlen=6)
+        self.paused = self.exiting = False
+        self.saved_target = None
         self.pending_refresh = self.reset_targets = False
         self.state = self.kb = self.signature = None
         self.cards = []
@@ -111,15 +119,26 @@ class Window(Gtk.ApplicationWindow):
         self.keys.prepend(self.led)
         self.battery.append(self.limits)
         self.overview.append(self.telemetry)
+        self.backend_note = label(style="muted", wrap=True)
+        self.overview.append(self.backend_note)
+        self.resources = Resources()
+        self.overview.insert_child_after(self.resources, self.overview.get_first_child())
         self.settings = SettingsPage(self)
+        self.diagnostics = Diagnostics(self)
+        self.workflows = PresetPage(self)
+        self.trends = Trends(self)
         self.stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
         self.nav = {}
         sidebar = box(style="sidebar", vertical=True, gap=6)
         for name, icon, page in (
                 ("Overview", "view-grid-symbolic", self.overview),
                 ("Cooling", "weather-windy-symbolic", self.cooling),
+                ("History", "utilities-system-monitor-symbolic", self.trends),
+                ("Presets", "starred-symbolic", self.workflows),
                 ("Keyboard", "input-keyboard-symbolic", self.keys),
                 ("Battery", "battery-good-symbolic", self.battery),
+                ("Hardware", "computer-symbolic", self.settings.hardware),
+                ("Diagnostics", "dialog-information-symbolic", self.diagnostics),
                 ("Settings", "preferences-system-symbolic", self.settings)):
             item = button(box(Gtk.Image.new_from_icon_name(icon), label(name), gap=12),
                           lambda n=name: self.navigate(n), "nav")
@@ -183,13 +202,18 @@ class Window(Gtk.ApplicationWindow):
         for title, item in self.nav.items():
             toggle(item, "chosen", title == name)
             item.update_state([Gtk.AccessibleState.PRESSED], [int(title == name)])
+        if name == "History":
+            self.trends.refresh()
         if name == "Cooling":
             self.history.refresh()
-        if name in ("Keyboard", "Settings", "Battery"):
+        if name in ("Keyboard", "Settings", "Battery", "Presets", "Diagnostics", "Hardware"):
             self.available = session.installed()
             self.manual_refresh()
 
     def setup(self):
+        if session.ROOT == Path("/usr/share/vane"):
+            self.show_error("Use the matching helper package. See the installation guide first.")
+            return
         if self.installing or self.session.child or self.available:
             return
         action = "update" if session.HELPER.exists() or session.POLICY.exists() else "install"
@@ -255,6 +279,8 @@ class Window(Gtk.ApplicationWindow):
         if self.closed:
             return
         unlocked = self.session.unlocked
+        if not unlocked:
+            self.saved_target = None
         title = "Controls unlocked" if unlocked else (
             "Authentication required" if self.session.child else "Controls locked")
         self.auth_status.set_text(title)
@@ -266,7 +292,7 @@ class Window(Gtk.ApplicationWindow):
 
     @property
     def writable(self):
-        return self.session.unlocked and not self.busy and self.stack.get_sensitive()
+        return self.session.unlocked and not self.busy and not self.paused and not self.exiting and self.stack.get_sensitive()
 
     def build_header(self):
         header = Gtk.HeaderBar()
@@ -280,7 +306,9 @@ class Window(Gtk.ApplicationWindow):
         self.live = label("Connecting…", "muted")
         refresh = button(Gtk.Image.new_from_icon_name("view-refresh-symbolic"), self.manual_refresh,
                          tip="Refresh hardware readings")
-        header.pack_end(box(self.live, refresh, gap=9))
+        self.pause = button(Gtk.Image.new_from_icon_name("media-playback-pause-symbolic"),
+                            self.pause_monitor, tip="Pause monitoring and lock controls")
+        header.pack_end(box(self.live, self.pause, refresh, gap=9))
         self.set_titlebar(header)
 
     def build_modes(self):
@@ -340,6 +368,22 @@ class Window(Gtk.ApplicationWindow):
             GLib.source_remove(self.timer)
         self.timer = GLib.timeout_add_seconds(self.config["interval"], self.poll)
 
+    def pause_monitor(self):
+        if self.busy:
+            return
+        self.paused = not self.paused
+        self.pause.get_child().set_from_icon_name(
+            "media-playback-start-symbolic" if self.paused else "media-playback-pause-symbolic")
+        self.pause.set_tooltip_text("Resume monitoring" if self.paused else "Pause monitoring and lock controls")
+        if self.paused:
+            self.lock()
+            self.live.set_text("Paused")
+            self.stack.set_sensitive(False)
+        else:
+            self.monitor.resume()
+            self.manual_refresh()
+        self.refresh()
+
     def manual_refresh(self):
         self.keyboard_at = 0
         if self.polling:
@@ -350,7 +394,7 @@ class Window(Gtk.ApplicationWindow):
     def poll(self):
         if self.closed:
             return False
-        if not self.polling and not self.busy:
+        if not self.polling and not self.busy and not self.paused and not self.exiting:
             self.polling = True
             kb = self.kb if time.monotonic() - self.keyboard_at < 30 else None
             if kb is None:
@@ -377,7 +421,7 @@ class Window(Gtk.ApplicationWindow):
 
     def receive(self, state, error, snap=None, keys=None):
         self.polling = False
-        if self.closed or self.busy:
+        if self.closed or self.busy or self.paused or self.exiting:
             return False
         if self.pending_refresh:
             self.pending_refresh = False
@@ -398,6 +442,8 @@ class Window(Gtk.ApplicationWindow):
                                                    state.applied != previous.applied):
             self.show_error("Profile or cooling changed outside Vane. Review the current settings.")
         self.state = state
+        if not presets.restorable(self.saved_target, state):
+            self.saved_target = None
         if self.session.generation == "legacy" and self.session.child and not session.installed():
             self.session.close("Hardware configuration changed. Controls locked.")
         self.snapshot = snap or self.snapshot
@@ -447,7 +493,17 @@ class Window(Gtk.ApplicationWindow):
         self.auth_button.set_visible(bool(self.session.child) or self.can_control())
         if not self.session.child:
             self.auth_status.set_text("Controls locked" if self.can_control() else "Monitoring only")
-        self.auth_button.set_sensitive(not self.installing)
+        self.pause.set_sensitive(not self.busy and not self.exiting)
+        self.auth_button.set_sensitive(not self.installing and not self.paused and not self.exiting)
+        if state.report:
+            driver = state.report.driver
+            status = "Controller ready" if state.controller else "Standard interfaces"
+            self.backend_note.set_text(f"{driver}   ·   {status}   ·   {self.auth_status.get_text()}")
+        self.resources.refresh(self.snapshot)
+        self.workflows.refresh()
+        self.diagnostics.refresh()
+        if self.stack.get_visible_child_name() == "History":
+            self.trends.refresh()
         self.settings.refresh(state, self.kb)
         if self.stack.get_visible_child_name() == "Cooling":
             self.history.refresh()
@@ -512,6 +568,8 @@ class Window(Gtk.ApplicationWindow):
             self.busy = False
             if request["op"] in ("fan", "profile"):
                 self.reset_targets = True
+            if status == "confirmed":
+                self.remember(request)
             if status == "submitted":
                 text = "Lighting submitted. Hardware readback unavailable."
             else:
@@ -525,6 +583,8 @@ class Window(Gtk.ApplicationWindow):
         if self.notice_timer:
             GLib.source_remove(self.notice_timer)
             self.notice_timer = 0
+        if message and not success:
+            self.errors.append(message[:240])
         self.notice.set_text(message)
         toggle(self.notice, "success", success)
         self.notice.set_visible(bool(message))
@@ -656,7 +716,59 @@ class Window(Gtk.ApplicationWindow):
                 GLib.idle_add(self.show_error, "Terminal closed or cancelled. You can copy the command.")
         Thread(target=check, daemon=True).start()
 
+    def remember(self, request):
+        if request["op"] == "fan":
+            pair = request["cpu"], request["gpu"]
+            self.saved_target = (self.state.controller, self.state.ac, pair) if any(pair) else None
+        if request["op"] == "profile":
+            self.saved_target = None
+
     def on_close(self, *_):
+        if self.exiting:
+            return True
+        if (self.config["restore"] and self.writable and self.session.child
+                and presets.restorable(self.saved_target, self.state)):
+            self.exiting = True
+            self.stack.set_sensitive(False)
+            self.refresh()
+            self.show_error("Checking whether automatic cooling can be restored…", True)
+            child = self.session.child
+
+            def check():
+                try:
+                    current = hardware.inspect_system()
+                except (OSError, ValueError, RuntimeError):
+                    current = None
+                GLib.idle_add(self.restore, child, current)
+            Thread(target=check, daemon=True).start()
+            return True
+        self.shutdown()
+        return False
+
+    def restore(self, child, current):
+        def finish(status, error):
+            self.saved_target = None
+            self.exiting = False
+            if status == "confirmed":
+                GLib.idle_add(self.close)
+            else:
+                self.stack.set_sensitive(True)
+                self.show_error("Automatic cooling unconfirmed. " + (error or "Check current targets."))
+                self.refresh()
+                self.manual_refresh()
+
+        if (self.session.child is not child or not self.session.unlocked
+                or not presets.restorable(self.saved_target, current)):
+            finish("", "Session or hardware changed. Close again to leave settings unchanged.")
+            return
+        if self.session.generation == "current":
+            cpu, gpu = current.applied
+            request = dict(op="restore", cpu=cpu, gpu=gpu, ac=current.ac)
+        else:
+            request = dict(op="fan", cpu=0, gpu=0, confirmed=False)
+        self.session.request(request, finish)
+
+    def shutdown(self):
         self.closed = True
         self.session.close()
         self.watch.stop()

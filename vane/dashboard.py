@@ -34,12 +34,16 @@ class Plot(Gtk.Widget):
     def do_measure(self, axis, size):
         return (100, 160, -1, -1) if axis == Gtk.Orientation.HORIZONTAL else (105, 105, -1, -1)
 
-    def update(self, history, key, window):
+    def update(self, history, key, window, series=None):
         self.seconds = 60 * window.config["minutes"]
-        self.lines = [history.series(name + "_" + key, self.seconds) for name in ("cpu", "gpu")]
+        names = series or ("cpu_" + key, "gpu_" + key)
+        self.lines = [history.series(name, self.seconds) for name in names]
         self.light = window.has_css_class("light")
         self.maxgap = max(window.config["interval"] * 2.5, 5)
         self.maximum, self.floor = 100, 0
+        if key == "power":
+            peak = max((v or 0 for line in self.lines for _, v in line), default=0)
+            self.maximum = max(10, math.ceil(peak / 10) * 10)
         if key == "rpm":
             peak = max((v or 0 for line in self.lines for _, v in line), default=0)
             self.maximum = max(3000, math.ceil(peak / 1000) * 1000)
@@ -197,8 +201,9 @@ class Overview(Gtk.Box):
         self.append(self.expander)
         self.append(profiles)
         self.mode = label(style="accent")
-        self.append(box(label("Cooling", "heading"), self.mode, space(),
-                        button(label("Fan controls  →"), lambda: window.navigate("Cooling")), gap=12))
+        self.cooling_link = button(label("Fan controls  →"), lambda: window.navigate("Cooling"))
+        self.cooling_head = label("Cooling", "heading")
+        self.append(box(self.cooling_head, self.mode, space(), self.cooling_link, gap=12))
         self.speed = []
         self.rotors = []
         tiles = box(homogeneous=True, gap=14)
@@ -237,7 +242,11 @@ class Overview(Gtk.Box):
                 self.core_list.append(item)
         for item, (name, t) in zip(self.core_list, snap.cores):
             item.set_text(f"{name}    {temp(t, unit)}")
-        self.mode.set_text(mode if state.controller else "Monitor only")
+        self.cooling_link.set_visible(bool(state.fans))
+        self.cooling_link.get_child().set_text("Fan controls  →" if state.controller else "Fan readings  →")
+        self.cooling_head.set_text("Cooling" if state.fans else "Power")
+        self.mode.set_text(mode if state.controller else "Monitor only" if state.fans else "")
+        self.cooling_head.get_parent().set_visible(bool(state.fans or snap.battery))
         for i, ((name, speed), rotor) in enumerate(zip(self.speed, self.rotors)):
             fan = state.fans[i] if i < len(state.fans) else None
             rotor.get_parent().set_visible(fan is not None)
@@ -346,17 +355,35 @@ class SettingsPage(Gtk.Box):
         self.install = button(label("Set up helper"), window.setup, "primary")
         self.info = label(style="muted", wrap=True, selectable=True)
         self.helper = label(style="muted", wrap=True, selectable=True)
-        self.append(box(box(label("Hardware access", "fan-name"), space(), self.action, self.install, gap=8),
-                        row("Request authentication on startup", auto), self.helper,
+        self.security = label(style="power", selectable=True, wrap=True)
+        self.append(box(box(label("Security", "fan-name"), space(), self.action, self.install, gap=8),
+                        row("Request authentication on startup", auto), self.helper, self.security,
                         box(style="divider"), self.info, vertical=True, gap=10, style="card"))
+        self.driver_title = label(style="mid", wrap=True)
+        self.observed = label(style="power", wrap=True, selectable=True)
+        self.eligible = label(style="power", wrap=True, selectable=True)
         self.driver_details = label(style="muted", wrap=True, selectable=True)
         self.docs = Gtk.LinkButton.new_with_label(
             "https://github.com/0x7375646F/Linuwu-Sense", "Linuwu-Sense documentation ↗")
         self.advice = label(style="muted", wrap=True, selectable=True)
-        self.append(box(label("Hardware & Drivers", "fan-name"), self.driver_details,
+        self.hardware = box(
+            box(label("Hardware & Drivers", "accent"), self.driver_title, self.driver_details,
+                gap=10, vertical=True, style="card"),
+            box(box(label("Monitoring", "fan-name"), self.observed, gap=10, style="card", vertical=True),
+                box(label("Hardware controls", "fan-name"), self.eligible, gap=10, style="card", vertical=True),
+                gap=14, homogeneous=True),
+            box(
                         label("Optional drivers & utilities", "fan-name"), self.advice, self.docs,
                         label("Links open external documentation. Vane never installs vendor software.", "muted", wrap=True),
-                        vertical=True, gap=8, style="card"))
+                        vertical=True, gap=12, style="card"), vertical=True, gap=16, valign=Gtk.Align.START)
+        restore = Gtk.Switch(active=window.config["restore"], valign=CENTER)
+        restore.connect("notify::active", lambda w, _: window.preference("restore", w.get_active()))
+        self.restore_card = box(row("Restore automatic fans on normal exit", restore),
+            label("Only for unchanged targets applied by Vane during this unlocked session on the same power source. "
+                  "Changes can persist after locking, a crash or a power loss.", "muted", wrap=True),
+            vertical=True, gap=6, style="card")
+        self.append(self.restore_card)
+        self.append(button(label("Hardware & Drivers  →"), lambda: window.navigate("Hardware")))
         self.advanced = Gtk.Expander(label="Advanced settings   ·   Fan command & diagnostics")
         self.advanced.set_child(window.build_console())
         self.append(self.advanced)
@@ -365,6 +392,7 @@ class SettingsPage(Gtk.Box):
                               wrap=True), gap=14, style="card"))
 
     def refresh(self, state, kb):
+        self.restore_card.set_visible(bool(state.controller))
         self.action.get_child().set_text(self.window.auth_button.get_child().get_text())
         self.install.set_visible(not self.window.available)
         self.install.set_sensitive(not self.window.installing and not self.window.session.child)
@@ -374,7 +402,18 @@ class SettingsPage(Gtk.Box):
                              "Setup requires two root-owned files. Monitoring works without them.")
         if state.report:
             access = "Unlocked" if self.window.session.unlocked else "Locked"
-            self.driver_details.set_text(f"{state.report.summary()}\nHardware access  ·  {access}")
+            report = state.report
+            self.driver_title.set_text(state.model)
+            overview = [f"Linux {report.kernel}   ·   {report.driver}   ·   {report.revision or 'Unknown revision'}",
+                        f"Hardware access   ·   {access}"]
+            overview.extend(report.issues)
+            self.driver_details.set_text("\n".join(overview))
+            titles = {"rpm": "Fan RPM", "battery": "80% charge limit", "timeout": "Light timeout",
+                      "effect": "RGB effects", "zones": "RGB zones", "fan": "Fan targets"}
+            for control, widget in ((True, self.eligible), (False, self.observed)):
+                lines = [f"{titles.get(k, k.capitalize())}   ·   {v.provider}"
+                         for k, v in report.capabilities.items() if report.permits(k) == control]
+                widget.set_text("\n".join(lines) or "None detected")
             details = state.report.extras
             url, title = details["guide"]
             self.advice.set_text(details["family"] + "  ·  " + details["advice"])

@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -ISB
 """Root-owned standalone program. No imports from Vane or user site packages."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -53,13 +54,18 @@ def unique(items):
     return result
 
 
-def decode(frame):
-    require(0 < len(frame) <= MAX_FRAME)
+def decode(frame, serial=None):
+    require(isinstance(frame, (bytes, bytearray)) and 0 < len(frame) < MAX_FRAME)
+    require(b"\n" not in frame and b"\r" not in frame)
     try:
         request = json.loads(frame.decode("ascii"), object_pairs_hook=unique)
     except (ValueError, RecursionError):
         raise Denied("Malformed request.") from None
     require(type(request) is dict and type(request.get("op")) is str)
+    if serial is not None:
+        seq = request.pop("id", None)
+        require(type(seq) is int and seq == serial, "Unexpected request number.")
+    validate(request)
     return request
 
 
@@ -69,7 +75,8 @@ def integer(n, maximum):
 
 def validate(req):
     """Convert a single typed operation into a canonical driver value."""
-    op = req.get("op")
+    require(type(req) is dict and type(req.get("op")) is str)
+    op = req["op"]
     if op in LIMIT_OPS:
         require(req.keys() == {"op", "index", "before", "value"} and integer(req["index"], 0))
         for n in (req["before"], req["value"]):
@@ -80,6 +87,11 @@ def validate(req):
             else:
                 require(integer(n, 255 if op == "brightness" else 100))
         return req["value"]
+    if op == "restore":
+        require(req.keys() == {"op", "cpu", "gpu", "ac"} and type(req["ac"]) is bool)
+        require(integer(req["cpu"], 100) and integer(req["gpu"], 100)
+                and (req["cpu"] or req["gpu"]))
+        return "0,0"
     if op == "fan":
         require(req.keys() == {"op", "cpu", "gpu", "confirmed"})
         a, b = req["cpu"], req["gpu"]
@@ -342,13 +354,24 @@ def destination(root, op, value):
     return device / group / name, value
 
 
+def check_restore(root, req, path):
+    states = {read(p / "online") for p in (root / "class/power_supply").glob("*")
+              if read(p / "type") == "Mains"}
+    require(states and states <= {"0", "1"} and ("1" in states) == req["ac"],
+            "AC power changed or unknown.")
+    require(read(path) == f"{req['cpu']},{req['gpu']}", "Fan targets changed.")
+
+
 def safe_write(path, value):
     require(path.resolve(strict=True) == path and path.is_relative_to(SYS), "Unsafe device path.")
+    original = path.lstat()
     fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         st = os.fstat(fd)
         require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022,
                 "Unsafe device permissions.")
+        require(os.path.samestat(original, os.stat(fd)) and path.resolve(strict=True) == path
+                and os.path.samestat(original, path.lstat()), "Device changed before write.")
         data = (value + "\n").encode("ascii")
         require(os.write(fd, data) == len(data), "Incomplete driver write.")
     finally:
@@ -371,7 +394,9 @@ def apply(req, root=SYS, writer=safe_write, daemon=None):
         if after[1] != value:
             raise Denied(f"Driver reports {after[1]}. Requested setting unconfirmed.")
         return "confirmed"
-    path, target = destination(root, op, value)
+    path, target = destination(root, "fan" if op == "restore" else op, value)
+    if op == "restore":
+        check_restore(root, req, path)
     if path is None:
         require(op == "profile" and daemon, "No profile interface.")
         return daemon(target)
@@ -404,7 +429,10 @@ class Desktop:
         self.gio, self.glib = Gio, GLib
         self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
         self.uid = uid
-        self.path = self.properties(f"/org/freedesktop/login1/user/_{uid}", "User")["Display"][1]
+        self.user_path = f"/org/freedesktop/login1/user/_{uid}"
+        self.path = self.properties(self.user_path, "User")["Display"][1]
+        self.peer = select.poll()
+        self.last_target = None
 
     def properties(self, path, kind):
         return self.bus.call_sync(
@@ -434,7 +462,7 @@ class Desktop:
             units = {row[0] for row in rows}
         external = units.intersection(FAN_UNITS + LIGHT_UNITS)
         units -= external.difference({"asusd.service", "legiond.service"})
-        if req["op"] == "fan":
+        if req["op"] in ("fan", "restore"):
             require(not external.intersection(FAN_UNITS), "External cooling manager active.")
             return None
         if req["op"] in ("timeout", "zones", "effect", "brightness"):
@@ -466,7 +494,7 @@ class Desktop:
         target = {"Quiet": "power-saver", "Balanced": "balanced", "Performance": "performance"}[req["mode"]]
         require(props["ActiveProfile"] in ("power-saver", "balanced", "performance")
                 and any(p["Profile"] == target for p in props["Profiles"]), "Profile unavailable.")
-        require(self.active() and dbus("GetNameOwner", name) == owner, "Session or owner changed.")
+        require(dbus("GetNameOwner", name) == owner and self.active(), "Session or owner changed.")
         bus.call_sync(owner, path, interface, "Set",
                       GLib.Variant("(ssv)", (name, "ActiveProfile", GLib.Variant("s", target))),
                       None, Gio.DBusCallFlags.NO_AUTO_START, 1200, None)
@@ -481,7 +509,10 @@ class Desktop:
             brand = " ".join(read(SYS / "class/dmi/id" / f) for f in ("sys_vendor", "product_name"))
             require(brand.strip() and not os.path.lexists(SYS / DEVICE)
                     and not re.search(r"acer|predator|\bnitro\b", brand, re.I))
-        if req["op"] in ("profile", "service_profile", "battery", "fan", "timeout", "zones", "effect", *LIMIT_OPS):
+        if req["op"] == "restore":
+            require(self.last_target == (req["cpu"], req["gpu"]), "No matching change in this session.")
+        if req["op"] in ("profile", "service_profile", "battery", "fan", "restore",
+                         "timeout", "zones", "effect", *LIMIT_OPS):
             try:
                 status = self.manager(req)
             except (self.glib.Error, TypeError, KeyError, IndexError, AttributeError):
@@ -490,57 +521,97 @@ class Desktop:
                 require(status == "confirmed")
                 return status
             require(self.active(), "Desktop no longer active.")
-        return apply(req)
+
+        def write(path, value):
+            require(self.active(), "Hardware session ended.")
+            if req["op"] == "restore":
+                check_restore(SYS, req, path)
+            safe_write(path, value)
+
+        if req["op"] in ("profile", "restore", "fan"):
+            self.last_target = None
+        result = apply(req, writer=write)
+        if req["op"] == "fan" and result == "confirmed":
+            self.last_target = (req["cpu"], req["gpu"])
+        return result
 
     def active(self):
+        if hasattr(self, "user_path"):
+            if self.path != self.properties(self.user_path, "User")["Display"][1]:
+                return False
         p = self.properties(self.path, "Session")
+        if hasattr(self, "peer") and self.peer.poll(0):
+            return False
         return (p["User"][0] == self.uid and p["Type"] in ("wayland", "x11")
                 and p["Class"] == "user" and p["Active"] and p["State"] == "active"
                 and p["Seat"][0] and not (p["LockedHint"] or p["Remote"] or p["IdleHint"]))
 
 
-def serve(read_fd, write_fd, parent_fd, permitted, execute=apply):
+def serve(read_fd, write_fd, parent_fd, permitted, execute=apply, *, numbered=False):
+    """The installed helper requires monotonically numbered, serial requests."""
     poll = select.poll()
     poll.register(parent_fd, select.POLLIN)
     poll.register(read_fd, select.POLLIN)
     poll.register(write_fd, 0)
     os.set_blocking(write_fd, False)
 
+    serial = 0
+
     def send(response):
+        if numbered and serial:
+            response = dict(response, id=serial)
         data = json.dumps(response, separators=(",", ":")).encode("ascii") + b"\n"
         require(len(data) <= MAX_FRAME and os.write(write_fd, data) == len(data))
 
     require(permitted(), "Unlock the active local desktop first.")
     send({"ready": 1})
     frame = bytearray()
-    last = time.clock_gettime(time.CLOCK_BOOTTIME)
+    last = checked = refill = time.clock_gettime(time.CLOCK_BOOTTIME)
+    credits = 10
+    started = None
     while True:
         events = dict(poll.poll(2000))
         now = time.clock_gettime(time.CLOCK_BOOTTIME)
         if (parent_fd in events or write_fd in events or now - last > 6
                 or events.get(read_fd, 0) & (select.POLLHUP | select.POLLERR | select.POLLNVAL)
-                or not permitted()):
+                or (started is not None and now - started >= 2)
+                or (now - checked >= 2 and not permitted())):
             return
         last = now
+        if now - checked >= 2:
+            checked = now
         if read_fd not in events:
             continue
         chunk = os.read(read_fd, MAX_FRAME + 1)
         if not chunk:
             return
+        if not frame:
+            started = now
         frame.extend(chunk)
         if len(frame) > MAX_FRAME or b"\n" in frame[:-1]:
             send({"error": "Invalid request size or framing."})
             return
         if frame.endswith(b"\n"):
             try:
-                request = decode(frame[:-1])
+                credits = min(10, credits + 2 * (now - refill))
+                refill = now
+                serial += 1
+                if credits < 1:
+                    send({"error": "Too many requests. Controls locked."})
+                    return
+                credits -= 1
+                request = decode(frame[:-1], serial if numbered else None)
+                if not permitted() or poll.poll(0):
+                    return
                 status = execute(request)
+                require(status in ("submitted", "confirmed"), "Invalid operation result.")
                 send({"status": status})
             except Denied as exc:
                 send({"error": str(exc)})
             except OSError:
                 send({"error": "Driver rejected the change or the interface disappeared."})
             frame.clear()
+            started = None
 
 
 def trusted_install(path):
@@ -548,7 +619,20 @@ def trusted_install(path):
         info = item.lstat()
         if info.st_uid or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
             return False
-    return path.is_file()
+    info = path.lstat()
+    return (stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o755
+            and info.st_uid == info.st_gid == 0 and info.st_nlink == 1)
+
+
+def check_pipes(uid):
+    ends = []
+    for fd, access in ((0, os.O_RDONLY), (1, os.O_WRONLY)):
+        st = os.fstat(fd)
+        require(stat.S_ISFIFO(st.st_mode) and st.st_uid == uid and
+                fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == access and
+                re.fullmatch(r"pipe:\[[0-9]+\]", os.readlink(f"/proc/self/fd/{fd}")))
+        ends.append(st)
+    require(not os.path.samestat(*ends))
 
 
 def main():
@@ -559,13 +643,26 @@ def main():
     os.environ.update(PATH="/usr/bin:/bin", LANG="C.UTF-8")
     parent = os.getppid()
     require(uid > 0 and parent > 1)
+    os.chdir("/")
+    os.umask(0o077)
+    check_pipes(uid)
+    # Discard any inherited stderr or supplementary descriptors before GI loads.
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 2)
+    for name in os.listdir("/proc/self/fd"):
+        if int(name) > 2:
+            try:
+                os.close(int(name))
+            except OSError:
+                # The directory iterator's own descriptor is already closed.
+                require(not os.path.lexists("/proc/self/fd/" + name))
     fd = os.pidfd_open(parent)
     require(Path(f"/proc/{parent}").stat().st_uid == uid and os.getppid() == parent)
-    for pipe in (0, 1):
-        require(stat.S_ISFIFO(os.fstat(pipe).st_mode) and
-                re.fullmatch(r"pipe:\[[0-9]+\]", os.readlink(f"/proc/self/fd/{pipe}")))
     desktop = Desktop(uid)
-    serve(0, 1, fd, desktop.active, desktop.dispatch)
+    desktop.peer.register(fd, select.POLLIN)
+    for pipe in (0, 1):
+        desktop.peer.register(pipe, 0)  # HUP, ERR and NVAL are always reported.
+    serve(0, 1, fd, desktop.active, desktop.dispatch, numbered=True)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Vane
+Comment=Monitor laptop sensors and manage supported hardware controls
+Exec=/usr/bin/vane
+Icon=dev.vane.Vane
+Terminal=false
+Categories=System;Monitor;
+Keywords=Fans;Cooling;Temperature;Battery;Performance;
+StartupNotify=true

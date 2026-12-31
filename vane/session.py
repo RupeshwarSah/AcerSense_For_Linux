@@ -1,8 +1,10 @@
 """One PolicyKit child per unlock, with bounded private replies."""
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 import hashlib
 import json
+import os
+import re
 import stat
 import subprocess
 from gi.repository import GLib
@@ -31,8 +33,11 @@ def legacy_ready(payload=None):
     from .backends.acer import local_v1_compatible
     if not local_v1_compatible(hardware.SYS, hardware.read):
         return False
-    from .backends.power import Managers
-    state = hardware.inspect_system(managers=None if payload else Managers())
+    from .backends import power
+    # Retain the complete original hardware gate. A manager hold affects
+    # profiles only, and the requested operation still needs fresh clearance.
+    managers = power.discover() if payload is not None else power.Managers()
+    state = hardware.inspect_system(managers=power.Managers())
     operations = {"fan", "battery", "profile", "timeout", "zones", "effect"}
     if not all(state.report.permits(op) for op in operations):
         return False
@@ -42,7 +47,12 @@ def legacy_ready(payload=None):
     if payload is None:
         return True
     op = payload.get("op")
-    return op in operations and (op != "profile" or not state.blocked(payload.get("mode")))
+    if type(op) is not str or op not in operations:
+        return False
+    if managers.problem == "A power profile is held or inhibited" and op != "profile":
+        managers = power.Managers(names=managers.names)
+    fresh = hardware.inspect_system(managers=managers)
+    return fresh.report.permits(op) and (op != "profile" or not fresh.blocked(payload.get("mode")))
 
 
 def installation(payload=None):
@@ -71,6 +81,46 @@ def failure(code):
                 code, "Hardware session ended. Unlock again to make changes.")
 
 
+def reply(line):
+    """Parse one complete bounded reply, preserving duplicate-key detection."""
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate response key")
+        return result
+
+    if (type(line) is not bytes or not 1 < len(line) <= 512 or not line.endswith(b"\n")
+            or b"\n" in line[:-1] or b"\r" in line):
+        raise ValueError("Invalid response frame")
+    message = json.loads(line.decode("ascii"), object_pairs_hook=unique)
+    if not valid_reply(message):
+        raise ValueError("Invalid response fields")
+    return message
+
+
+def valid_reply(message):
+    if type(message) is not dict:
+        return False
+    if "ready" in message:
+        return message.keys() == {"ready"} and type(message["ready"]) is int and message["ready"] == 1
+    if "id" in message and (type(message["id"]) is not int or not 0 < message["id"] < 2**63):
+        return False
+    fields = message.keys() - {"id"}
+    if fields == {"status"}:
+        return message["status"] in ("confirmed", "submitted")
+    return (fields == {"error"} and type(message["error"]) is str
+            and bool(re.fullmatch(r"[ -~]{1,240}", message["error"])))
+
+
+REQUEST_FIELDS = {
+    "restore": {"cpu", "gpu", "ac"},
+    "fan": {"cpu", "gpu", "confirmed"}, "profile": {"mode"}, "service_profile": {"mode"},
+    "battery": {"enabled"}, "timeout": {"enabled"}, "zones": {"brightness", "colors"},
+    "effect": {"values"}, **dict.fromkeys(("brightness", "start", "end", "charge_type",
+                                          "conservation"), {"index", "before", "value"}),
+}
+
+
 class Session:
     def __init__(self, changed):
         self.changed = changed
@@ -79,6 +129,8 @@ class Session:
         self.unlocked = False
         self.pending = None
         self.timer = 0
+        self.serial = 0
+        self.operation = None
 
     def start(self):
         if self.child:
@@ -86,6 +138,7 @@ class Session:
         if not installed():
             self.changed("Helper missing or outdated. See Settings for setup.")
             return
+        self.serial = 0
         self.generation = installation()
         if not self.generation:
             self.changed("Hardware configuration changed. Refresh and try again.")
@@ -99,17 +152,26 @@ class Session:
             self.changed("Cannot start PolicyKit. Check pkexec and the installed helper.")
             return
         self.changed("")
-        self.timer = GLib.timeout_add_seconds(120, self.timeout)
+        self.timer = GLib.timeout_add_seconds(120, self.timeout, self.child, self.serial)
         Thread(target=self.listen, args=(self.child,), daemon=True).start()
 
     def listen(self, child):
+        # Both reviewed helpers send a whole reply in a single pipe write.
+        # Reject batched frames and bound the number of queued GTK callbacks.
+        def deliver(message, done):
+            try:
+                self.receive(child, message)
+            finally:
+                done.set()
+
         try:
-            while line := child.stdout.readline(513):
-                if len(line) > 512 or not line.endswith(b"\n"):
+            while line := os.read(child.stdout.fileno(), 513):
+                done = Event()
+                GLib.idle_add(deliver, reply(line), done)
+                if not done.wait(8) or self.child is not child:
                     break
-                GLib.idle_add(self.receive, child, json.loads(line))
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError, RecursionError):
+            GLib.idle_add(self.disconnected, child, None)
         finally:
             child.stdout.close()
             try:
@@ -130,13 +192,21 @@ class Session:
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = 0
+        if not valid_reply(message):
+            self.close("Invalid reply. Hardware controls locked.")
+            return
         if not self.unlocked and message == {"ready": 1}:
             if self.generation and installation() != self.generation:
                 self.close("Hardware verification failed.")
                 return
             self.unlocked = True
             self.changed("")
-        elif self.pending and isinstance(message, dict):
+        elif self.pending and "ready" not in message:
+            expected = self.serial if self.generation == "current" else None
+            if (message.get("id") != expected or
+                    (message.get("status") == "submitted" and self.operation not in ("zones", "effect"))):
+                self.close("Unexpected response. Check current readings before retrying.")
+                return
             callback, self.pending = self.pending, None
             status = message.get("status")
             if status in ("submitted", "confirmed"):
@@ -150,23 +220,43 @@ class Session:
         if not self.unlocked or self.pending:
             callback("", "Unlock the controls and wait for pending changes to finish.")
             return
+        if type(payload) is not dict or type(payload.get("op")) is not str:
+            callback("", "Invalid hardware request.")
+            return
         if self.generation and installation(payload) != self.generation:
             self.close("Hardware configuration changed. Controls locked.")
             callback("", "Check the driver and unlock again.")
             return
-        frame = json.dumps(payload, separators=(",", ":")).encode("ascii") + b"\n"
+        op = payload["op"]
+        if op not in REQUEST_FIELDS or payload.keys() - {"op"} != REQUEST_FIELDS[op]:
+            callback("", "Invalid hardware request.")
+            return
+        number = self.serial + 1
+        wire = dict(payload, id=number) if self.generation == "current" else payload
+        try:
+            frame = json.dumps(wire, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
+        except (TypeError, ValueError, RecursionError):
+            callback("", "Invalid hardware request.")
+            return
         if len(frame) > 512:
             callback("", "Request too large.")
             return
+        self.serial = number
+        self.operation = op
         self.pending = callback
         try:
-            self.child.stdin.write(frame)
+            count = self.child.stdin.write(frame)
+            if type(count) is int and count != len(frame):
+                raise OSError("Incomplete request")
             self.child.stdin.flush()
-            self.timer = GLib.timeout_add_seconds(8, self.timeout)
-        except OSError:
+            self.timer = GLib.timeout_add_seconds(8, self.timeout, self.child, self.serial)
+        except (OSError, ValueError):
             self.close("Session disconnected. Check hardware readback.")
 
-    def timeout(self):
+    def timeout(self, child=None, serial=None):
+        if child is not None and (child is not self.child or serial != self.serial
+                                  or (self.unlocked and not self.pending)):
+            return False
         self.timer = 0
         self.close("Session timed out. Check current readings before retrying.")
         return False
@@ -179,13 +269,15 @@ class Session:
             except OSError:
                 pass
         self.unlocked = False
+        self.generation = None
+        self.operation = None
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = 0
         if child:
             try:
                 child.stdin.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass
         callback, self.pending = self.pending, None
         if callback:

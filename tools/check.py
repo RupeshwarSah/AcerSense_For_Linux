@@ -3,16 +3,17 @@ import ast
 import hashlib
 import pathlib
 import runpy
-import stat
 import sys
-from zipfile import ZipFile
+
 
 root = pathlib.Path(__file__).resolve().parents[1]
-assert not sys.flags.optimize
+if sys.flags.optimize:
+    raise SystemExit("Run without -O to enable all source checks")
 pins = runpy.run_path(str(root / "setup-helper.py"))["DIGESTS"]
 for file, digest in pins.items():
     assert hashlib.sha256((root / "helper" / file).read_bytes()).hexdigest() == digest
-sources = [*root.glob("*.py"), *root.glob("helper/*.py"), *root.glob("vane/**/*.py")]
+sources = [*root.glob("*.py"), *root.glob("helper/*.py"), *root.glob("vane/**/*.py"),
+           *root.glob("tools/*.py"), root / "packaging/build.py", root / "packaging/vane"]
 for path in sources:
     tree = ast.parse(path.read_bytes())
     for node in ast.walk(tree):
@@ -25,12 +26,14 @@ for path in sources:
             assert all(m and m.split(".")[0] in (set(sys.stdlib_module_names) | {"gi"})
                        and m not in ("subprocess", "pickle", "socket", "importlib") for m in modules), path
 print(len(sources), "source files checked, helper and policy pins match")
-for file in sys.argv[1:]:
-    with ZipFile(file) as z:
-        assert z.testzip() is None
-        for member in z.infolist():
-            path = pathlib.PurePosixPath(member.filename)
-            assert not path.is_absolute() and not stat.S_ISLNK(member.external_attr >> 16)
-            assert not set(path.parts).intersection({".git", "..", "__pycache__", ".local", "what_i_did.md"})
-            assert path.name.lower() != "readme.md" and path.suffix != ".pyc"
-        print(file, len(z.namelist()), "entries verified")
+if sys.argv[1:]:
+    release = runpy.run_path(str(root / "tools/release.py"))
+    inputs = {}
+    for name in release["FILES"]:
+        path = root / name
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError(f"Unexpected source: {path}")
+        inputs[name] = path.read_bytes()
+    for file in sys.argv[1:]:
+        release["check"](file, inputs)
+        print(file, len(inputs), "files verified against the source tree")

@@ -64,7 +64,8 @@ class WindowTest(unittest.TestCase):
         win.prepare("Custom")
         for card in win.cards:
             card.scale.set_value(55)
-        win.copy_btn.emit("clicked")
+        with patch.object(hw, "inspect_system", return_value=self.state):
+            win.copy_btn.emit("clicked")
         clipboard = win.get_clipboard()
         text = []
         loop = GLib.MainLoop()
@@ -78,7 +79,7 @@ class WindowTest(unittest.TestCase):
         loop.run()
         self.assertEqual(text, [win.command.get_text()])
         GLib.source_remove(deadline)
-        with patch("vane.terminal.open_terminal") as launch:
+        with patch.object(hw, "inspect_system", return_value=self.state), patch("vane.terminal.open_terminal") as launch:
             launch.return_value.wait.return_value = 0
             win.run_btn.emit("clicked")
             launch.assert_called_once_with(hw.FAN_FILES[0], (55, 55))

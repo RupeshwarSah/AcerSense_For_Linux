@@ -2,6 +2,7 @@
 
 from collections import deque
 import csv
+import shutil
 from dataclasses import dataclass, field
 from functools import lru_cache
 import math
@@ -70,6 +71,10 @@ class History:
     def append(self, sample, cpu_rpm=None, gpu_rpm=None, gap=False):
         values = (sample.cpu_temp, sample.gpu_temp, sample.cpu_usage, sample.gpu_usage,
                   cpu_rpm, gpu_rpm)
+        values = dict(zip(self.KEYS, values))
+        values.update({key: value for key, value in sample.metrics.items()
+                       if re.fullmatch(r"memory_usage|cpu_power|gpu[1-9][0-9]?_(temp|usage|power)|battery[1-9][0-9]?_power", key)})
+        values.update({f"fan{i}_rpm": v for i, v in enumerate(sample.fan_rpm[:64], 1)})
         at = sample.at
         with self._lock:
             while self._points and self._points[0][0] < at - self.SECONDS:
@@ -77,7 +82,7 @@ class History:
             if self._points:
                 last = self._points[-1][0]
                 if gap:
-                    self._points.append(((last + at) / 2, (None,) * len(values)))
+                    self._points.append(((last + at) / 2, {}))
                 elif int(last) == int(at):
                     # Refresh clicks should not displace the full 15-minute window.
                     self._points.pop()
@@ -85,12 +90,11 @@ class History:
 
     def series(self, key, seconds):
         """Return (seconds before latest sample, value) in chronological order."""
-        index = self.KEYS.index(key)
         with self._lock:
             if not self._points:
                 return ()
             latest = self._points[-1][0]
-            return tuple((latest - at, values[index]) for at, values in self._points
+            return tuple((latest - at, values.get(key)) for at, values in self._points
                          if latest - at <= seconds)
 
 
@@ -285,7 +289,8 @@ class Monitor:
         self._low = self._high = None
         self._peaks = {}
         self._gpus = []
-        self._scan_at = 0
+        self._scan_at = self._storage_at = 0
+        self._storage = None
         self._cpu_model = ""
 
     def resume(self):
@@ -343,6 +348,16 @@ class Monitor:
             if model:
                 self._cpu_model = model[1].strip()
         usage, lines, metrics = self.compute.processors()
+        if self.root == SYS and at >= self._storage_at:
+            self._storage_at = at + 60
+            try:
+                total, used, _ = shutil.disk_usage("/")
+                self._storage = (used / 2**30, total / 2**30) if total else None
+            except OSError:
+                self._storage = None
+        if self._storage:
+            used, total = self._storage
+            metrics.update(storage_usage=100 * used / total, storage_used=used, storage_total=total)
         temp, cores = _cpu_sensors(self.root, lines, metrics)
         power = self.compute.power(at)
         mhz = _frequency(self.root)

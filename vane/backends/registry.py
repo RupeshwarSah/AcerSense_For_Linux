@@ -64,9 +64,8 @@ def discover(root, read):
     info = Report(vendor or "Unknown", model or "Linux laptop", read(dmi / "board_name"),
                   platform.release(), mod.name if mod else "Generic Linux",
                   (read(mod / "version") or read(mod / "srcversion")) if mod else "", group)
-    info.drivers = tuple(m.name for m in (root / "module").glob("*") if m.name in
-                         ("acer_wmi", "linuwu_sense", "coretemp", "k10temp", "nvidia",
-                          "amdgpu", "i915", "xe", "nouveau"))
+    known = ("acer_wmi", "linuwu_sense", "coretemp", "k10temp", "nvidia", "amdgpu", "i915", "xe", "nouveau")
+    info.drivers = tuple(name for name in known if (root / "module" / name).is_dir())
     if issue and (vendor == "Acer" or device.exists()):
         info.issues.append(issue)
     if any((root / "class/hwmon").glob("hwmon*/temp*_input")):

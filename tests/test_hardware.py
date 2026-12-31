@@ -1,4 +1,3 @@
-from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -53,29 +52,24 @@ class HardwareTest(unittest.TestCase):
             self.assertTrue(state.blocked(mode))
             with patch.object(hw, "inspect_system", return_value=state), \
                  patch("subprocess.run") as run, self.assertRaises(RuntimeError):
-                hw.switch_mode(mode)
+                hw.profile_request(state, mode)
             run.assert_not_called()
 
     def test_confirmed_mode_write(self):
         state = self.state()
-        after = replace(state, current="balanced-performance")
-        with patch.object(hw, "inspect_system", side_effect=[state, after]), \
-             patch("os.access", return_value=False), patch.object(Path, "exists", return_value=True), \
-             patch("subprocess.run") as run:
-            run.return_value.returncode = 0
-            hw.switch_mode("Performance")
-        self.assertEqual(run.call_args.args[0], ["/usr/bin/pkexec", "/usr/bin/tee", str(hw.PROFILE)])
-        self.assertEqual(run.call_args.kwargs["input"], "balanced-performance\n")
+        from helper import control
+        request = hw.profile_request(state, "Performance")
+        status = control.apply(request, self.root, lambda p, value: p.write_text(value))
+        self.assertEqual(status, "confirmed")
+        self.assertEqual(self.state().current, "balanced-performance")
 
     def test_refused_or_unconfirmed_mode(self):
-        with patch.object(hw, "inspect_system", return_value=self.state()), \
-             patch("os.access", return_value=True), patch("subprocess.run") as run:
-            run.return_value.returncode = 126
-            with self.assertRaisesRegex(RuntimeError, "cancelled"):
-                hw.switch_mode("Quiet")
-            run.return_value.returncode = 0
-            with self.assertRaisesRegex(RuntimeError, "confirm"):
-                hw.switch_mode("Quiet")
+        from helper import control
+        from vane.session import failure
+        self.assertIn("cancelled", failure(126))
+        request = hw.profile_request(self.state(), "Quiet")
+        with self.assertRaisesRegex(control.Denied, "confirm"):
+            control.apply(request, self.root, lambda *_: None)
 
     def test_both_linuwu_controllers_and_fan_order(self):
         for path in reversed(hw.FAN_FILES):
@@ -130,7 +124,7 @@ class HardwareTest(unittest.TestCase):
             self.assertIsNone(state.controller)
 
     def test_command_validation_and_presets(self):
-        for value in hw.PRESETS.values():
+        for value in (0, 35, 55, 100):
             self.assertEqual(hw.parse_pair(f"{value},{value}"), (value, value))
         for values in ((1,), (0, 0, 0), (-1, 55), (55, 101), ("2", 8), (True, 3), (0, 1.2)):
             with self.assertRaises(ValueError):

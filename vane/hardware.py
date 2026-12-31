@@ -1,4 +1,4 @@
-"""Read Linux thermal data. Only a user-selected platform profile can be written here."""
+"""Read Linux hardware. All direct writes are delegated to the session helper."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +12,7 @@ PROFILE = SYS / "firmware/acpi/platform_profile"
 ACER = Path("devices/platform/acer-wmi")
 CHANNELS = ("CPU fan", "GPU fan")
 MODES = ("Quiet", "Balanced", "Performance")
-PRESETS = {"Auto": 0, "Quiet": 35, "Normal": 55, "Max": 100}
+FAN_MODES = ("Automatic", "Custom", "High")
 FAN_FILES = tuple(SYS / ACER / group / "fan_speed"
                   for group in ("predator_sense", "nitro_sense"))
 
@@ -63,6 +63,8 @@ class State:
     current: str
     acer: bool
     backend: str
+    limiter: bool | None = None
+    driver: bool = False
 
     @property
     def selected(self):
@@ -71,7 +73,7 @@ class State:
     def blocked(self, mode):
         if mode not in self.modes:
             return "Unavailable on this system"
-        if self.acer and self.ac is False and mode != "Balanced":
+        if self.acer and self.ac is not True and mode != "Balanced":
             return "Connect AC power to use this mode"
         return ""
 
@@ -94,9 +96,9 @@ def platform_modes(choices, acer):
     return result
 
 
-def power_source(root):
+def power_source(root, acer=False):
     states = [read(p / "online") for p in (root / "class/power_supply").glob("*")
-              if read(p / "type") in ("Mains", "USB", "USB_C", "USB_PD")]
+              if read(p / "type") in (("Mains",) if acer else ("Mains", "USB", "USB_C", "USB_PD"))]
     return True if "1" in states else False if "0" in states else None
 
 
@@ -111,7 +113,8 @@ def fan_sensors(root, controllable):
             if not match:
                 continue
             index = int(match[1])
-            rpm = number(path)
+            runtime = read(chip / "device/power/runtime_status")
+            rpm = None if runtime in ("suspended", "suspending") else number(path)
             if is_acer and index in (1, 2):
                 temp = number(chip / f"temp{index}_input")
                 celsius = round(temp / 1000) if temp and temp < 150000 else None
@@ -169,37 +172,22 @@ def inspect_system(root=SYS):
     if not choices and not acer and root == SYS and not profile.exists():
         modes, current = daemon_profiles()
         backend = "daemon"
-    return State(model, power_source(root), fan_sensors(root, controller is not None),
-                 controller, applied, modes, current, acer, backend)
+    driver = (root / ACER / "driver/module").resolve() == root / "module/linuwu_sense"
+    limiter = None
+    if driver and "PH315-52" not in model:
+        for group in ("predator_sense", "nitro_sense"):
+            raw = read(root / ACER / group / "battery_limiter")
+            if raw in ("1", "0"):
+                limiter = raw == "1"
+                break
+    if not driver and root == SYS:
+        controller = applied = None
+    return State(model, power_source(root, acer), fan_sensors(root, controller is not None),
+                 controller, applied, modes, current, acer, backend, limiter, driver)
 
 
-def switch_mode(label):
-    """Recheck capabilities at click time and verify the actual profile afterward."""
-    state = inspect_system()
+def profile_request(state, label):
     reason = state.blocked(label)
     if reason:
         raise RuntimeError(reason)
-    if label == state.selected:
-        return
-    target = state.modes[label]
-    if state.backend == "daemon":
-        args = ["powerprofilesctl", "set", target]
-        payload = None
-    else:
-        args = ["/usr/bin/tee", str(PROFILE)]
-        if not os.access(PROFILE, os.W_OK):
-            if not Path("/usr/bin/pkexec").exists():
-                raise RuntimeError("Install PolicyKit (pkexec) to change system modes.")
-            args.insert(0, "/usr/bin/pkexec")
-        payload = target + "\n"
-    try:
-        proc = subprocess.run(args, input=payload, text=True, capture_output=True, timeout=90)
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError("Mode change timed out.") from exc
-    if proc.returncode == 126:
-        raise RuntimeError("Authentication cancelled.")
-    if proc.returncode:
-        detail = proc.stderr.strip().splitlines()
-        raise RuntimeError(detail[-1][:160] if detail else "Mode change was declined.")
-    if inspect_system().selected != label:
-        raise RuntimeError("The driver did not confirm this mode. Check AC power and try again.")
+    return {"op": "profile", "mode": label}

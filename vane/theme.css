@@ -84,3 +84,44 @@ window.vane {
 .warning { color: #f7be7d; font-size: 13px; }
 .notice { background: #29242a; color: #ffc697; padding: 8px 12px; border-radius: 8px; }
 .vane tooltip { background-color: #242c37; color: white; }
+.sidebar { background: #151a22; border-right: 1px solid #2a3340; padding: 22px 14px; min-width: 158px; }
+.vane .nav { padding: 11px 14px; background: transparent; border: 0; color: #b8c5d7; }
+.vane .nav:hover { background: #202a36; }
+.vane .nav.chosen { background: #1b353b; color: #61e5d7; }
+.page-title { font-size: 28px; font-weight: 750; letter-spacing: -0.7px; }
+.mid { font-size: 21px; font-weight: 700; letter-spacing: -0.4px; font-feature-settings: "tnum"; }
+.violet { color: #b6abff; }
+.vane .mode.chosen:disabled { opacity: 1; }
+.vane .mode:disabled { opacity: .72; }
+.vane .mode { padding: 14px; }
+.vane scale:disabled { opacity: .5; }
+.vane .notice.success { background: #19352e; color: #75edd5; }
+.vane progressbar trough { border: 0; border-radius: 8px; background: #323d4d; min-height: 6px; }
+.vane progressbar progress { margin: 0; min-width: 0; border: 0; border-radius: 8px; background: #51e2d2; min-height: 6px; }
+.vane .iris progressbar progress { background: #ac9efe; }
+.vane progressbar.battery progress, .vane progressbar.battery trough { min-height: 26px; }
+.vane entry, .vane spinbutton, .vane dropdown button { background: #10161e; color: #e1eaf8; border: 1px solid #3c4859; border-radius: 8px; }
+.vane switch:checked { background: #16897d; border-color: #16897d; }
+.vane dropdown popover contents, .vane dropdown listview { background: #1e2633; color: #e0e9f7; }
+.vane dropdown row:selected { background: #284445; color: #69ecdf; }
+.vane expander title { color: #b8c5d7; font-weight: 550; padding: 3px 0; }
+.vane.light { background: #f3f6fa; color: #182636; }
+.light .sidebar, .light headerbar { background: #ffffff; border-color: #d6deea; }
+.light .card, .light .console, .light .mode { background: #ffffff; border-color: #d4dfeb; }
+.light .mode.chosen { background: #d9f7f4; border-color: #178a86; color: #006d68; }
+.light .mode.chosen .muted { color: #29645c; }
+.light .model, .light .power, .light .muted, .light .temp, .light .rpm, .light expander title { color: #52647a; }
+.light .accent, .light .live, .light .ice .value { color: #006f66; }
+.light .violet, .light .iris .value { color: #6046be; }
+.light .warning { color: #995009; }
+.light .divider, .light headerbar separator { background: #dce4ec; }
+.light button, .light .preset, .light .nav { background: #edf2f9; border-color: #d4deeb; color: #273b51; }
+.light .nav, .light .preset { background: transparent; }
+.light .presets { background: #fdfefe; border-color: #d4deeb; }
+.light .preset.chosen, .light .nav.chosen { background: #cef1ee; color: #065f56; }
+.light button:hover, .light .mode:hover, .light .nav:hover { background: #dde8f1; }
+.light .primary { color: #0d2926; background: #51dfcb; }
+.light .primary:hover { background: #5aeddb; }
+.light entry, .light spinbutton, .light dropdown button, .light dropdown listview, .light dropdown popover contents { background: #f8fafe; border-color: #cad5e1; color: #1f344b; }
+.light scale trough, .light progressbar trough { background: #dde5ef; }
+.light scale slider { border-color: #fff; }
